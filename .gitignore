@@ -1,0 +1,6 @@
+build/
+DerivedData/
+Lilu.kext/
+MacKernelSDK/
+*.zip
+.DS_Store

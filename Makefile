@@ -1,0 +1,107 @@
+VERSION := 1.1.0
+PRODUCT := T2TahoeFixup
+
+MACKERNELSDK := $(CURDIR)/MacKernelSDK
+LILU_RES := $(CURDIR)/Lilu.kext/Contents/Resources
+SDKROOT := $(shell xcrun --show-sdk-path)
+
+CC := xcrun clang
+CXX := xcrun clang++
+STRIP := xcrun strip
+CLANG_RT_KEXT := $(shell xcrun clang++ -print-resource-dir)/lib/darwin/libclang_rt.cc_kext.a
+
+COMMON_FLAGS := \
+	-arch x86_64 \
+	-mkernel \
+	-mmacosx-version-min=11.0 \
+	-nostdinc \
+	-isystem $(MACKERNELSDK)/Headers \
+	-isystem $(MACKERNELSDK)/Headers/libkern \
+	-isystem $(LILU_RES) \
+	-I$(CURDIR)/src \
+	-DKERNEL -DKERNEL_PRIVATE -DDRIVER_PRIVATE -DAPPLE -DNeXT \
+	-DPRODUCT_NAME=$(PRODUCT) \
+	-DMODULE_VERSION=$(VERSION) \
+	-DLILU_KEXTPATCH_SUPPORT=1 \
+	-fno-builtin \
+	-fno-common \
+	-fno-stack-protector \
+	-Wall -Wextra -Werror=return-type
+
+CFLAGS := $(COMMON_FLAGS) -std=c11
+CXXFLAGS := $(COMMON_FLAGS) -std=c++17 -fapple-kext -fno-exceptions -fno-rtti -fno-threadsafe-statics
+
+LDFLAGS := \
+	-arch x86_64 \
+	-mkernel \
+	-mmacosx-version-min=11.0 \
+	-nostdlib \
+	-Xlinker -kext \
+	-Wl,-no_fixup_chains \
+	-L$(MACKERNELSDK)/Library/x86_64 \
+	-L$(SDKROOT)/usr/lib
+
+LDLIBS := -lkmodc++ -lkmod $(CLANG_RT_KEXT)
+
+CXX_SRCS := \
+	src/t2_config.cpp \
+	src/t2_acm.cpp \
+	src/t2_identity.cpp \
+	src/t2_vfs.cpp \
+	src/plugin_entry.cpp
+
+C_SRCS := src/kmod_info.c
+LILU_START_SRC := $(LILU_RES)/Library/plugin_start.cpp
+
+BUILD_DIR := build
+
+define BUILD_CONFIG
+$(1)_FLAGS := $(2)
+$(1)_OBJ_DIR := $(BUILD_DIR)/obj/$(1)
+$(1)_KEXT := $(BUILD_DIR)/$(1)/$(PRODUCT).kext
+$(1)_BIN := $$($(1)_KEXT)/Contents/MacOS/$(PRODUCT)
+$(1)_PLIST := $$($(1)_KEXT)/Contents/Info.plist
+$(1)_ZIP := $(BUILD_DIR)/$(PRODUCT)-$(VERSION)-$(1).zip
+
+$(1)_OBJS := \
+	$$(patsubst src/%.cpp,$$($(1)_OBJ_DIR)/%.o,$(CXX_SRCS)) \
+	$$(patsubst src/%.c,$$($(1)_OBJ_DIR)/%.o,$(C_SRCS)) \
+	$$($(1)_OBJ_DIR)/plugin_start.o
+
+$$($(1)_OBJ_DIR)/%.o: src/%.cpp
+	@mkdir -p $$(dir $$@)
+	$(CXX) $(CXXFLAGS) $$($(1)_FLAGS) -c $$< -o $$@
+
+$$($(1)_OBJ_DIR)/%.o: src/%.c
+	@mkdir -p $$(dir $$@)
+	$(CC) $(CFLAGS) $$($(1)_FLAGS) -c $$< -o $$@
+
+$$($(1)_OBJ_DIR)/plugin_start.o: $(LILU_START_SRC)
+	@mkdir -p $$(dir $$@)
+	$(CXX) $(CXXFLAGS) $$($(1)_FLAGS) -c $$< -o $$@
+
+$$($(1)_BIN): $$($(1)_OBJS)
+	@mkdir -p $$(dir $$@)
+	$(CXX) $(LDFLAGS) $$^ $(LDLIBS) -o $$@
+	$(if $(filter Release,$(1)),$(STRIP) -x $$@,)
+
+$$($(1)_PLIST): Info.plist
+	@mkdir -p $$(dir $$@)
+	cp $$< $$@
+
+$$($(1)_ZIP): $$($(1)_BIN) $$($(1)_PLIST)
+	@rm -f $$@
+	cd $(BUILD_DIR)/$(1) && zip -rq ../$$(notdir $$@) $(PRODUCT).kext
+
+.PHONY: $(1)
+$(1): $$($(1)_ZIP)
+endef
+
+$(eval $(call BUILD_CONFIG,Release,-Os -DNDEBUG))
+$(eval $(call BUILD_CONFIG,Debug,-O0 -g -DDEBUG=1))
+
+.PHONY: all clean
+all: Release Debug
+
+clean:
+	rm -rf $(BUILD_DIR)
