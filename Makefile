@@ -1,5 +1,6 @@
 VERSION := 1.1.0
 PRODUCT := T2TahoeFixup
+LILU_VERSION := 1.7.2
 
 MACKERNELSDK := $(CURDIR)/MacKernelSDK
 LILU_RES := $(CURDIR)/Lilu.kext/Contents/Resources
@@ -100,8 +101,20 @@ endef
 $(eval $(call BUILD_CONFIG,Release,-Os -DNDEBUG))
 $(eval $(call BUILD_CONFIG,Debug,-O0 -g -DDEBUG=1))
 
-.PHONY: all clean
+.PHONY: all deps clean
 all: Release Debug
+
+deps:
+	@if [ ! -d "$(MACKERNELSDK)" ]; then \
+		git clone --depth 1 https://github.com/acidanthera/MacKernelSDK.git "$(MACKERNELSDK)"; \
+	fi
+	@if [ ! -d "$(CURDIR)/Lilu.kext" ]; then \
+		tmpdir=$$(mktemp -d); \
+		curl -fsSL -o "$$tmpdir/Lilu.zip" "https://github.com/acidanthera/Lilu/releases/download/$(LILU_VERSION)/Lilu-$(LILU_VERSION)-DEBUG.zip"; \
+		unzip -q "$$tmpdir/Lilu.zip" 'Lilu.kext/*' -d "$$tmpdir"; \
+		mv "$$tmpdir/Lilu.kext" "$(CURDIR)/Lilu.kext"; \
+		rm -rf "$$tmpdir"; \
+	fi
 
 clean:
 	rm -rf $(BUILD_DIR)

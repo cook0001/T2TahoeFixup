@@ -4,7 +4,7 @@ Open-source Lilu kernel extension supporting Intel T2 Macs dropped from macOS Ta
 
 ## Scope
 
-When a dropped T2 Mac boots or installs macOS Tahoe with a supported SMBIOS spoof (such as `MacBookPro16,2` / `j214kap`), `T2TahoeFixup` performs four roles:
+When a dropped T2 Mac boots or installs macOS Tahoe, `T2TahoeFixup` performs four roles:
 
 1. Forces software SEP/credential fallback in `AppleCredentialManager` so SEP power management and credential handling do not expect a matching Tahoe bridgeOS coprocessor.
 2. Publishes the active target board ID and bridge model (`bridge-model`, `BridgeOSHardwareModel`, `board-id`, `target-type`, `DeviceClass`) across IODeviceTree and matching IOService entries.
@@ -34,7 +34,7 @@ Genuine natively supported T2 Macs running their own board IDs remain dormant un
 - `-t2tahoefixupdbg` / `-t2dbg`: Enable verbose diagnostic logging.
 - `-t2tahoefixupbeta` / `-t2beta`: Allow loading on unsupported/beta OS configurations via Lilu.
 - `-t2tahoeforce`: Force active mode even if native model checks match.
-- `-t2tahoedormant`: Keep sysctl, IOKit identity, and VFS hooks dormant while still permitting ACM fallback.
+- `-t2tahoedormant`: Keep all hooks (ACM fallback, sysctl, IOKit identity, and VFS) dormant.
 - `-t2noacmfix`: Disable `AppleCredentialManager` hooks.
 - `-t2cspage`: Opt in to runtime `OSInstaller` Stage 2 page patching during code signature validation.
 - `t2tahoe-bridge=<model>`: Override the target bridge model (default `j214kap`).
@@ -42,10 +42,10 @@ Genuine natively supported T2 Macs running their own board IDs remain dormant un
 
 ## Building
 
-Requires Xcode command line tools, `MacKernelSDK`, and `Lilu.kext` (already present in the repository root):
+Requires Xcode command line tools (`clang++`, `strip`, `zip`) plus `MacKernelSDK` and the `Lilu` debug SDK (fetched into the repository root by `make deps`):
 
 ```sh
-make clean && make all
+make deps && make all
 ```
 
 Outputs `Release` and `Debug` kext bundles and zip archives under `build/`.
