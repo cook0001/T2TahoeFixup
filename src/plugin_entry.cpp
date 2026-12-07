@@ -45,6 +45,7 @@ void processKernel(KernelPatcher &patcher) {
 	if (!t2fixup::installSysctlHooks(patcher))
 		return;
 
+	t2fixup::installNvramHooks(patcher);
 	t2fixup::injectDeviceTreeProperties();
 	t2fixup::injectIOServiceProperties();
 	t2fixup::installVfsHooks(patcher);

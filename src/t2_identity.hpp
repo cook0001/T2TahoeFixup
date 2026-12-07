@@ -8,6 +8,7 @@ namespace t2fixup {
 void injectDeviceTreeProperties();
 void injectIOServiceProperties();
 bool installSysctlHooks(KernelPatcher &patcher);
+void installNvramHooks(KernelPatcher &patcher);
 
 } // namespace t2fixup
 

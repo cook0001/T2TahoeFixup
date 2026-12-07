@@ -1,5 +1,6 @@
 #include "t2_identity.hpp"
 #include "t2_config.hpp"
+#include "t2_manifest.hpp"
 
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IONotifier.h>
@@ -18,6 +19,14 @@ namespace t2fixup {
 namespace {
 
 using t_sysctlHandler = int (*)(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
+using t_copyPropertyWithGUIDAndName = OSObject *(*)(const void *self, const uint8_t *guid, const char *name);
+
+// Apple Secure Boot NVRAM GUID: 94B73556-2197-4702-82A8-3E1337DAFBFB
+// Stored as RFC 4122 big-endian bytes matching XNU IODTNVRAM's uuid_parse().
+constexpr uint8_t kAppleSecureBootGuid[16] = {
+	0x94, 0xB7, 0x35, 0x56, 0x21, 0x97, 0x47, 0x02,
+	0x82, 0xA8, 0x3E, 0x13, 0x37, 0xDA, 0xFB, 0xFB
+};
 
 sysctl_oid *hwModelOid = nullptr;
 sysctl_oid *hwTargetOid = nullptr;
@@ -26,6 +35,7 @@ t_sysctlHandler orgVmmPresentHandler = nullptr;
 t_sysctlHandler orgHwGenericHandler = nullptr;
 t_sysctlHandler orgHwModelHandler = nullptr;
 t_sysctlHandler orgHwTargetHandler = nullptr;
+t_copyPropertyWithGUIDAndName orgCopyPropertyWithGUIDAndName = nullptr;
 
 IONotifier *notifyHost = nullptr;
 IONotifier *notifyACM = nullptr;
@@ -243,6 +253,62 @@ Fn routeSysctlHandler(KernelPatcher &patcher, Fn targetHandler, Fn hookHandler) 
 	return reinterpret_cast<Fn>(orig);
 }
 
+__attribute__((noinline)) OSObject *copySpoofedApBoardId(const void *self, const uint8_t *guid, const char *name) {
+	char procName[64] {};
+	proc_selfname(procName, sizeof(procName));
+	procName[sizeof(procName) - 1] = '\0';
+	if (!isApBoardIdSpoofProcess(procName))
+		return orgCopyPropertyWithGUIDAndName(self, guid, name);
+
+	OSObject *orig = orgCopyPropertyWithGUIDAndName(self, guid, name);
+	if (!orig)
+		return nullptr;
+
+	auto *origData = OSDynamicCast(OSData, orig);
+	if (!origData)
+		return orig;
+
+	unsigned int origLen = origData->getLength();
+	if (origLen == 0 || origLen > sizeof(uint32_t))
+		return orig;
+
+	uint32_t realBoardId = 0;
+	memcpy(&realBoardId, origData->getBytesNoCopy(), origLen);
+
+	if (!state.isForced && !isDroppedApBoardId(realBoardId))
+		return orig;
+
+	uint32_t targetBoardId = resolveTargetApBoardId(state.activeBridgeModel);
+	if (realBoardId == targetBoardId)
+		return orig;
+
+	unsigned int outLen = origLen;
+	if (outLen < sizeof(uint32_t) && (targetBoardId >> (outLen * 8)) != 0)
+		outLen = sizeof(uint32_t);
+
+	OSData *spoofed = OSData::withBytes(&targetBoardId, outLen);
+	if (!spoofed)
+		return orig;
+
+	SYSLOG("t2fixup", "IODTNVRAM ApBoardID (%s): 0x%02x -> 0x%02x (%s, %u bytes)",
+	       procName, realBoardId, targetBoardId, state.activeBridgeModel, outLen);
+	orig->release();
+	return spoofed;
+}
+
+OSObject *hookCopyPropertyWithGUIDAndName(const void *self, const uint8_t *guid, const char *name) {
+	if (!orgCopyPropertyWithGUIDAndName)
+		return nullptr;
+
+	if (state.isDormant || state.isNativeSupported || state.noApBoardFix ||
+	    !guid || !name || strcmp(name, "ApBoardID") != 0 ||
+	    memcmp(guid, kAppleSecureBootGuid, sizeof(kAppleSecureBootGuid)) != 0) {
+		return orgCopyPropertyWithGUIDAndName(self, guid, name);
+	}
+
+	return copySpoofedApBoardId(self, guid, name);
+}
+
 } // namespace
 
 void injectDeviceTreeProperties() {
@@ -407,6 +473,26 @@ bool installSysctlHooks(KernelPatcher &patcher) {
 
 	SYSLOG("t2fixup", "Hooked sysctl hw.model (target=%s)", targetHandler ? "active" : "absent");
 	return true;
+}
+
+void installNvramHooks(KernelPatcher &patcher) {
+	if (state.noApBoardFix) {
+		SYSLOG("t2fixup", "IODTNVRAM ApBoardID override disabled via -t2noapboardfix");
+		return;
+	}
+
+	KernelPatcher::RouteRequest req(
+		"__ZNK9IODTNVRAM27copyPropertyWithGUIDAndNameEPKhPKc",
+		hookCopyPropertyWithGUIDAndName,
+		orgCopyPropertyWithGUIDAndName);
+	if (patcher.routeMultiple(KernelPatcher::KernelID, &req, 1)) {
+		SYSLOG("t2fixup", "Hooked IODTNVRAM::copyPropertyWithGUIDAndName (target ApBoardID=0x%02x for %s)",
+		       resolveTargetApBoardId(state.activeBridgeModel), state.activeBridgeModel);
+	} else {
+		SYSLOG("t2fixup", "Failed to hook IODTNVRAM::copyPropertyWithGUIDAndName (%d)", patcher.getError());
+		patcher.clearError();
+		orgCopyPropertyWithGUIDAndName = nullptr;
+	}
 }
 
 } // namespace t2fixup

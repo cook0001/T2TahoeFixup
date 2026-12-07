@@ -242,6 +242,64 @@ void testMalformedInputs() {
 	                                   &outBuf, &outLen, &outAlloc, &clonedCount) == t2fixup::CloneManifestResult::Failed);
 }
 
+void testApBoardIdPolicy() {
+	// Target bridge model -> ApBoardID (verified against macOS 26.7.3 Preboot aptickets).
+	assert(t2fixup::resolveTargetApBoardId("j152fap") == 0x3A);
+	assert(t2fixup::resolveTargetApBoardId("j160ap") == 0x0F);
+	assert(t2fixup::resolveTargetApBoardId("j185ap") == 0x22);
+	assert(t2fixup::resolveTargetApBoardId("j185fap") == 0x23);
+	assert(t2fixup::resolveTargetApBoardId("j214ap") == 0x1E);
+	assert(t2fixup::resolveTargetApBoardId("j214kap") == 0x3E);
+	assert(t2fixup::resolveTargetApBoardId("J214KAP") == 0x3E);
+	assert(t2fixup::resolveTargetApBoardId("j215ap") == 0x38);
+	assert(t2fixup::resolveTargetApBoardId("x86legacyap") == 0xF0);
+	assert(t2fixup::resolveTargetApBoardId("unknown") == t2fixup::kDefaultTargetApBoardId);
+	assert(t2fixup::resolveTargetApBoardId("") == t2fixup::kDefaultTargetApBoardId);
+	assert(t2fixup::resolveTargetApBoardId(nullptr) == t2fixup::kDefaultTargetApBoardId);
+
+	// All 10 dropped T2 ApBoardIDs must match, and all native Tahoe ApBoardIDs must not.
+	constexpr uint32_t kDropped[] = { 0x07, 0x0A, 0x0B, 0x0C, 0x0E, 0x17, 0x18, 0x37, 0x3B, 0x3F };
+	for (uint32_t id : kDropped)
+		assert(t2fixup::isDroppedApBoardId(id));
+
+	constexpr uint32_t kNative[] = { 0x00, 0x0F, 0x1E, 0x22, 0x23, 0x38, 0x3A, 0x3E, 0xF0, 0xFF };
+	for (uint32_t id : kNative)
+		assert(!t2fixup::isDroppedApBoardId(id));
+
+	// Positive MSU/Splat/Cryptex process matches (full, 32-char p_name, and 16-char p_comm).
+	assert(t2fixup::isApBoardIdSpoofProcess("com.apple.MobileSoftwareUpdate.UpdateBrainService"));
+	assert(t2fixup::isApBoardIdSpoofProcess("com.apple.MobileSoftwareUpdate.U"));
+	assert(t2fixup::isApBoardIdSpoofProcess("com.apple.MobileSoftwareUpdate.C"));
+	assert(t2fixup::isApBoardIdSpoofProcess("com.apple.Mobile"));
+	assert(t2fixup::isApBoardIdSpoofProcess("UpdateBrainService"));
+	assert(t2fixup::isApBoardIdSpoofProcess("CryptegraftService"));
+	assert(t2fixup::isApBoardIdSpoofProcess("cryptegraft"));
+	assert(t2fixup::isApBoardIdSpoofProcess("OSInstaller"));
+	assert(t2fixup::isApBoardIdSpoofProcess("osinstallersetupd"));
+	assert(t2fixup::isApBoardIdSpoofProcess("macOS Update Assistant"));
+	assert(t2fixup::isApBoardIdSpoofProcess("macOS Update Ass"));
+	assert(t2fixup::isApBoardIdSpoofProcess("macOS-Updateassistent"));
+	assert(t2fixup::isApBoardIdSpoofProcess("softwareupdated"));
+	assert(t2fixup::isApBoardIdSpoofProcess("cryptexd"));
+	assert(t2fixup::isApBoardIdSpoofProcess("cryptexctl"));
+
+	// Exclusions: firmware/bridgeOS updaters, kernel, diagnostics, unrelated Mobile* daemons.
+	assert(!t2fixup::isApBoardIdSpoofProcess("bridgeosupdated"));
+	assert(!t2fixup::isApBoardIdSpoofProcess("bridgeOSUpdate"));
+	assert(!t2fixup::isApBoardIdSpoofProcess("FirmwareUpdateLauncher"));
+	assert(!t2fixup::isApBoardIdSpoofProcess("efiupdater"));
+	assert(!t2fixup::isApBoardIdSpoofProcess("remoted"));
+	assert(!t2fixup::isApBoardIdSpoofProcess("eoshostd"));
+	assert(!t2fixup::isApBoardIdSpoofProcess("kernel_task"));
+	assert(!t2fixup::isApBoardIdSpoofProcess("nvram"));
+	assert(!t2fixup::isApBoardIdSpoofProcess("ioreg"));
+	assert(!t2fixup::isApBoardIdSpoofProcess("BridgePatcher"));
+	assert(!t2fixup::isApBoardIdSpoofProcess("PatchCraft-Diagnostics"));
+	assert(!t2fixup::isApBoardIdSpoofProcess("com.apple.MobileAsset.AssetServ"));
+	assert(!t2fixup::isApBoardIdSpoofProcess(""));
+	assert(!t2fixup::isApBoardIdSpoofProcess(nullptr));
+}
+
 void testFileRoundTrip(const char *inPath, const char *outPath, bool expectAlreadyCovered) {
 	FILE *f = fopen(inPath, "rb");
 	assert(f != nullptr);
@@ -307,6 +365,7 @@ int main(int argc, char **argv) {
 	testRecoverFrom1026MangledManifest();
 	testPreferredOverrideAndFallback();
 	testMalformedInputs();
+	testApBoardIdPolicy();
 	printf("All synthetic manifest tests passed.\n");
 
 	if (argc >= 3 && strcmp(argv[1], "--patch-file") == 0) {

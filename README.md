@@ -4,12 +4,13 @@ Open-source Lilu kernel extension supporting Intel T2 Macs dropped from macOS Ta
 
 ## Scope
 
-When a dropped T2 Mac boots or installs macOS Tahoe, `T2TahoeFixup` performs four roles:
+When a dropped T2 Mac boots or installs macOS Tahoe, `T2TahoeFixup` performs five roles:
 
 1. Forces software SEP/credential fallback in `AppleCredentialManager` so SEP power management and credential handling do not expect a matching Tahoe bridgeOS coprocessor.
 2. Publishes the active target board ID and bridge model (`bridge-model`, `BridgeOSHardwareModel`, `board-id`, `target-type`, `DeviceClass`) across IODeviceTree and matching IOService entries.
 3. Spoofs `kern.hv_vmm_present=1`, `hw.model`, and `hw.target` selectively for macOS installer and update daemons.
-4. Aliases dropped board-ID and bridge-model manifest paths at the VFS layer and dynamically clones all `BuildManifest.plist` identity variants with each dropped model's real `ApBoardID`, `DeviceClass`, `Ap,Target`, and `Ap,TargetType` (falling back to a shadow manifest when the source volume is read-only).
+4. Returns the active target's `ApBoardID` on in-memory `IODTNVRAM` reads of `94B73556-2197-4702-82A8-3E1337DAFBFB:ApBoardID` strictly for MSU, installer, and Cryptex verification processes (excluding firmware/bridgeOS updaters and diagnostics) so Apple-signed Cryptex1/Splat global tickets (`apticket.<target>.im4m`) verify under `libimage4`.
+5. Aliases dropped board-ID and bridge-model manifest paths at the VFS layer and dynamically clones all `BuildManifest.plist` identity variants with each dropped model's real `ApBoardID`, `DeviceClass`, `Ap,Target`, and `Ap,TargetType` (falling back to a shadow manifest when the source volume is read-only).
 
 `AppleImage4` trust evaluation is intentionally not hooked; sealed ARV root-hash authentication on dropped T2 models should be handled in boot configuration rather than bypassing Image4 verification in kernel space.
 
@@ -36,6 +37,7 @@ Genuine natively supported T2 Macs running their own board IDs remain dormant un
 - `-t2tahoeforce`: Force active mode even if native model checks match.
 - `-t2tahoedormant`: Keep all hooks (ACM fallback, sysctl, IOKit identity, and VFS) dormant.
 - `-t2noacmfix`: Disable `AppleCredentialManager` hooks.
+- `-t2noapboardfix`: Disable the process-scoped `IODTNVRAM` `ApBoardID` override for MSU/Cryptex ticket verification.
 - `-t2cspage`: Opt in to runtime `OSInstaller` Stage 2 page patching during code signature validation.
 - `t2tahoe-bridge=<model>`: Override the target bridge model (default `j214kap`).
 - `t2tahoe-board=<board-id>`: Override the target board ID (default `Mac-5F9802EFE386AA28`).

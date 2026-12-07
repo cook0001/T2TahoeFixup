@@ -44,6 +44,7 @@ T2State state {
 	false,
 	false,
 	false,
+	false,
 	false
 };
 
@@ -82,6 +83,8 @@ constexpr const char *kInstallerTargets[] = {
 	"com.apple.Mobile",
 	"com.apple.MobileSoftwareUpdate.UpdateBrainService",
 	"UpdateBrainService",
+	"Cryptegraft",
+	"cryptegraft",
 	"remoted",
 	"eoshostd",
 	"Installer Progress",
@@ -156,6 +159,7 @@ void readBootArguments() {
 	state.isForced = hasBootFlag("-t2tahoeforce");
 	state.isDormant = hasBootFlag("-t2tahoedormant");
 	state.noAcmFix = hasBootFlag("-t2noacmfix");
+	state.noApBoardFix = hasBootFlag("-t2noapboardfix");
 	state.enableCsPage = hasBootFlag("-t2cspage");
 
 	char bridgeBuf[sizeof(state.activeBridgeModel)] {};

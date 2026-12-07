@@ -23,6 +23,7 @@ struct T2State {
 	bool isDormant;
 	bool isNativeSupported;
 	bool noAcmFix;
+	bool noApBoardFix;
 	bool enableCsPage;
 };
 

@@ -586,4 +586,94 @@ bool normalizedPathEquals(const char *a, const char *b) {
 	}
 }
 
+namespace {
+
+struct TargetApBoardEntry {
+	const char *bridgeModel;
+	uint32_t apBoardId;
+};
+
+constexpr TargetApBoardEntry kTargetApBoardIds[] = {
+	{ "j152fap",     0x3A }, // MacBookPro16,1
+	{ "j160ap",      0x0F }, // MacPro7,1
+	{ "j185ap",      0x22 }, // iMac20,1
+	{ "j185fap",     0x23 }, // iMac20,2
+	{ "j214ap",      0x1E }, // MacBookPro16,2
+	{ "j214kap",     0x3E }, // MacBookPro16,2
+	{ "j215ap",      0x38 }, // MacBookPro16,4
+	{ "x86legacyap", 0xF0 }, // Generic x86_64
+};
+
+// Processes that evaluate Cryptex1/Splat global tickets or MSU BuildManifest
+// identities via libimage4 (IODeviceTree:/options ApBoardID).
+// Explicitly excludes bridgeOS/EFI firmware updaters (bridgeosupdated,
+// bridgeOSUpdate, FirmwareUpdateLauncher, efiupdater, remoted, eoshostd),
+// kernel_task, and user diagnostic utilities.
+constexpr const char *kApBoardSpoofTargets[] = {
+	"com.apple.MobileSoftwareUpdate.",
+	"UpdateBrain",
+	"Cryptegraft",
+	"cryptegraft",
+	"MobileSoftwareUpdate",
+	"OSInstaller",
+	"osinstallersetupd",
+	"OSISetup",
+	"startosinstall",
+	"installer",
+	"softwareupdated",
+	"InstallAssistant",
+	"system_installd",
+	"installd",
+	"OSUpdateAssistant",
+	"osupdateassist",
+	"macOS Update Assistant",
+	"macOS-Updateass",
+	"Install macOS",
+	"cryptexd",
+	"cryptexctl",
+};
+
+} // namespace
+
+uint32_t resolveTargetApBoardId(const char *bridgeModel) {
+	if (!bridgeModel || bridgeModel[0] == '\0')
+		return kDefaultTargetApBoardId;
+
+	size_t modelLen = strlen(bridgeModel);
+	for (const auto &entry : kTargetApBoardIds) {
+		if (iequalsSpan(bridgeModel, modelLen, entry.bridgeModel, strlen(entry.bridgeModel)))
+			return entry.apBoardId;
+	}
+	return kDefaultTargetApBoardId;
+}
+
+bool isDroppedApBoardId(uint32_t boardId) {
+	for (const auto &drop : kDroppedT2Identities) {
+		uint64_t val = 0;
+		if (parseHexU64(drop.apBoardId, strlen(drop.apBoardId), &val) && val == boardId)
+			return true;
+	}
+	return false;
+}
+
+bool isApBoardIdSpoofProcess(const char *procName) {
+	if (!procName || procName[0] == '\0')
+		return false;
+
+	size_t nameLen = strlen(procName);
+	for (const char *target : kApBoardSpoofTargets) {
+		if (strcmp(procName, target) == 0)
+			return true;
+
+		size_t targetLen = strlen(target);
+		// BSD p_comm truncates process names at 16 characters.
+		if (nameLen == 16 && targetLen >= 17 && strncmp(procName, target, 16) == 0)
+			return true;
+
+		if (strncmp(procName, target, targetLen) == 0)
+			return true;
+	}
+	return false;
+}
+
 } // namespace t2fixup
