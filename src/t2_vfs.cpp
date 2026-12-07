@@ -1,5 +1,6 @@
 #include "t2_vfs.hpp"
 #include "t2_config.hpp"
+#include "t2_manifest.hpp"
 
 #include <IOKit/IOLib.h>
 #include <kern/thread.h>
@@ -14,11 +15,13 @@
 
 namespace t2fixup {
 
+static_assert(kDroppedIdentityCount == kDroppedBoardCount, "Dropped T2 table size mismatch");
+
 namespace {
 
 constexpr const char *kShadowManifestPrefix = "/private/tmp/BuildManifest_T2";
 constexpr size_t kShadowSlotCount = 4;
-constexpr size_t kMaxManifestSize = 4 * 1024 * 1024;
+constexpr size_t kPatchedCacheCount = 8;
 constexpr size_t kVfsPathMax = 1024;
 
 // Prefix layout of XNU struct nameidata (ni_dirp at +0x00, ni_segflg at +0x08).
@@ -33,6 +36,13 @@ struct ShadowSlot {
 	bool ready;
 };
 
+struct PatchedCacheEntry {
+	char normalizedPath[kVfsPathMax];
+	uint64_t fileSize;
+	int64_t mtimeSec;
+	bool valid;
+};
+
 using t_vnodeLookup = int (*)(const char *path, int flags, vnode_t *vpp, vfs_context_t ctx);
 using t_namei = int (*)(void *ndp);
 using t_csValidatePage = void (*)(vnode_t vp, void *pager, uint64_t page_offset, const void *data,
@@ -43,7 +53,19 @@ t_namei orgNamei = nullptr;
 t_csValidatePage orgCsValidatePage = nullptr;
 
 ShadowSlot sShadowSlots[kShadowSlotCount] {};
+PatchedCacheEntry sPatchedCache[kPatchedCacheCount] {};
+size_t sPatchedCacheNext = 0;
+IOLock *sManifestLock = nullptr;
 thread_t sManifestBuilderThread = nullptr;
+
+void *kernelManifestAlloc(size_t size) {
+	return IOMalloc(size);
+}
+
+void kernelManifestFree(void *ptr, size_t size) {
+	if (ptr)
+		IOFree(ptr, size);
+}
 
 bool isShadowManifestPath(const char *path) {
 	return path && strncmp(path, kShadowManifestPrefix, strlen(kShadowManifestPrefix)) == 0;
@@ -54,11 +76,39 @@ const char *findShadowPathForSource(const char *sourcePath) {
 		return nullptr;
 	for (size_t i = 0; i < kShadowSlotCount; ++i) {
 		if (__atomic_load_n(&sShadowSlots[i].ready, __ATOMIC_ACQUIRE) &&
-		    strcmp(sShadowSlots[i].sourcePath, sourcePath) == 0) {
+		    normalizedPathEquals(sShadowSlots[i].sourcePath, sourcePath)) {
 			return sShadowSlots[i].shadowPath;
 		}
 	}
 	return nullptr;
+}
+
+bool isCachedPatched(const char *normPath, uint64_t fileSize, int64_t mtimeSec) {
+	for (size_t i = 0; i < kPatchedCacheCount; ++i) {
+		if (sPatchedCache[i].valid &&
+		    sPatchedCache[i].fileSize == fileSize &&
+		    sPatchedCache[i].mtimeSec == mtimeSec &&
+		    strcmp(sPatchedCache[i].normalizedPath, normPath) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void recordCachedPatched(const char *normPath, uint64_t fileSize, int64_t mtimeSec) {
+	for (size_t i = 0; i < kPatchedCacheCount; ++i) {
+		if (sPatchedCache[i].valid && strcmp(sPatchedCache[i].normalizedPath, normPath) == 0) {
+			sPatchedCache[i].fileSize = fileSize;
+			sPatchedCache[i].mtimeSec = mtimeSec;
+			return;
+		}
+	}
+	PatchedCacheEntry &slot = sPatchedCache[sPatchedCacheNext % kPatchedCacheCount];
+	++sPatchedCacheNext;
+	strlcpy(slot.normalizedPath, normPath, sizeof(slot.normalizedPath));
+	slot.fileSize = fileSize;
+	slot.mtimeSec = mtimeSec;
+	slot.valid = true;
 }
 
 bool isCurrentThreadManifestBuilder() {
@@ -66,18 +116,33 @@ bool isCurrentThreadManifestBuilder() {
 	return self && __atomic_load_n(&sManifestBuilderThread, __ATOMIC_ACQUIRE) == self;
 }
 
-bool acquireManifestBuilder() {
-	thread_t self = current_thread();
-	thread_t expected = nullptr;
-	if (!self)
-		return false;
-	return __atomic_compare_exchange_n(&sManifestBuilderThread, &expected, self,
-	                                     false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
-}
+class ManifestLockGuard {
+public:
+	ManifestLockGuard() : locked_(false) {
+		if (sManifestLock) {
+			IOLockLock(sManifestLock);
+			__atomic_store_n(&sManifestBuilderThread, current_thread(), __ATOMIC_RELEASE);
+			locked_ = true;
+		}
+	}
 
-void releaseManifestBuilder() {
-	__atomic_store_n(&sManifestBuilderThread, nullptr, __ATOMIC_RELEASE);
-}
+	~ManifestLockGuard() {
+		if (locked_) {
+			__atomic_store_n(&sManifestBuilderThread, nullptr, __ATOMIC_RELEASE);
+			IOLockUnlock(sManifestLock);
+		}
+	}
+
+	ManifestLockGuard(const ManifestLockGuard &) = delete;
+	ManifestLockGuard &operator=(const ManifestLockGuard &) = delete;
+
+	bool locked() const {
+		return locked_;
+	}
+
+private:
+	bool locked_;
+};
 
 bool isTokenBoundary(char c) {
 	return c == '\0' || c == '/' || c == '.' || c == '-' || c == '_';
@@ -85,35 +150,6 @@ bool isTokenBoundary(char c) {
 
 bool isHexChar(char c) {
 	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-}
-
-const char *findMemCaseInsensitive(const char *haystack, size_t haystackLen,
-                                   const char *needle, size_t needleLen) {
-	if (!haystack || !needle || needleLen == 0 || haystackLen < needleLen)
-		return nullptr;
-
-	size_t limit = haystackLen - needleLen;
-	for (size_t i = 0; i <= limit; ++i) {
-		size_t j = 0;
-		while (j < needleLen && asciiLower(haystack[i + j]) == asciiLower(needle[j]))
-			++j;
-		if (j == needleLen)
-			return haystack + i;
-	}
-	return nullptr;
-}
-
-const char *findMemExact(const char *haystack, size_t haystackLen,
-                         const char *needle, size_t needleLen) {
-	if (!haystack || !needle || needleLen == 0 || haystackLen < needleLen)
-		return nullptr;
-
-	size_t limit = haystackLen - needleLen;
-	for (size_t i = 0; i <= limit; ++i) {
-		if (memcmp(haystack + i, needle, needleLen) == 0)
-			return haystack + i;
-	}
-	return nullptr;
 }
 
 const char *findTokenCaseInsensitive(const char *path, size_t pathLen, const char *token, size_t tokenLen) {
@@ -151,12 +187,17 @@ bool replaceSpan(const char *path, size_t pathLen, size_t matchOff, size_t match
 
 bool isManifestCandidatePath(const char *path) {
 	static constexpr const char *kExcluded[] = {
-		"USBCUpdater", "UpdateBundle", "AssetData", ".bom", "Config.plist", "Locked Files", "trustcache"
+		"USBCUpdater", "UpdateBundle", "AssetData", ".bom", "Config.plist", "Locked Files"
 	};
 	for (const char *ex : kExcluded) {
 		if (strstr(path, ex) != nullptr)
 			return false;
 	}
+
+	// Exclude raw trustcache payloads, but allow per-model trustcache .im4m manifests
+	// (e.g. BaseSystem.dmg.x86.trustcache.<model>.im4m).
+	if (strstr(path, "trustcache") != nullptr && strstr(path, ".im4m") == nullptr)
+		return false;
 
 	static constexpr const char *kIncluded[] = {
 		"root_hash", "RootHash", ".im4m", "mtree", "manifest", "Manifest"
@@ -227,212 +268,18 @@ bool shouldAliasManifest(const char *path, char *outPath, size_t outSize) {
 	return false;
 }
 
-size_t countTagOccurrences(const char *buf, size_t len, const char *tag, size_t tagLen) {
-	size_t count = 0;
-	size_t pos = 0;
-	while (pos + tagLen <= len) {
-		const char *hit = findMemCaseInsensitive(buf + pos, len - pos, tag, tagLen);
-		if (!hit)
-			break;
-		++count;
-		pos = static_cast<size_t>(hit - buf) + tagLen;
-	}
-	return count;
-}
-
-bool findTemplateDict(const char *arrayStart, const char *arrayEnd, const char *tag, size_t tagLen,
-                      const char **dictOutStart, const char **dictOutEnd) {
-	constexpr const char kDictOpen[] = "<dict>";
-	constexpr const char kDictClose[] = "</dict>";
-	constexpr size_t kDictOpenLen = sizeof(kDictOpen) - 1;
-	constexpr size_t kDictCloseLen = sizeof(kDictClose) - 1;
-
-	int depth = 0;
-	const char *curStart = nullptr;
-	const char *p = arrayStart;
-
-	while (p < arrayEnd) {
-		size_t rem = static_cast<size_t>(arrayEnd - p);
-		if (rem >= kDictOpenLen && memcmp(p, kDictOpen, kDictOpenLen) == 0) {
-			if (depth == 0)
-				curStart = p;
-			++depth;
-			p += kDictOpenLen;
-			continue;
-		}
-		if (rem >= kDictCloseLen && memcmp(p, kDictClose, kDictCloseLen) == 0) {
-			if (depth > 0)
-				--depth;
-			if (depth == 0 && curStart != nullptr) {
-				const char *curEnd = p + kDictCloseLen;
-				size_t dlen = static_cast<size_t>(curEnd - curStart);
-				if (dlen >= tagLen && findMemCaseInsensitive(curStart, dlen, tag, tagLen) != nullptr) {
-					*dictOutStart = curStart;
-					*dictOutEnd = curEnd;
-					return true;
-				}
-				curStart = nullptr;
-			}
-			p += kDictCloseLen;
-			continue;
-		}
-		++p;
-	}
-	return false;
-}
-
-bool cloneManifestBuffer(const char *src, size_t srcLen, char **outBuf, size_t *outLen, size_t *outAllocSize) {
-	if (!src || srcLen == 0 || !outBuf || !outLen || !outAllocSize)
-		return false;
-
-	constexpr const char kBuildIdsKey[] = "<key>BuildIdentities</key>";
-	constexpr const char kArrayOpen[] = "<array>";
-	constexpr const char kArrayClose[] = "</array>";
-
-	const char *keyPos = findMemExact(src, srcLen, kBuildIdsKey, sizeof(kBuildIdsKey) - 1);
-	if (!keyPos)
-		return false;
-
-	const char *srcEnd = src + srcLen;
-	const char *arrayOpen = findMemExact(keyPos, static_cast<size_t>(srcEnd - keyPos),
-	                                     kArrayOpen, sizeof(kArrayOpen) - 1);
-	if (!arrayOpen)
-		return false;
-
-	const char *arrayBody = arrayOpen + (sizeof(kArrayOpen) - 1);
-	const char *arrayClose = nullptr;
-	int depth = 1;
-	for (const char *p = arrayBody; p < srcEnd;) {
-		size_t rem = static_cast<size_t>(srcEnd - p);
-		if (rem >= sizeof(kArrayOpen) - 1 && memcmp(p, kArrayOpen, sizeof(kArrayOpen) - 1) == 0) {
-			++depth;
-			p += sizeof(kArrayOpen) - 1;
-		} else if (rem >= sizeof(kArrayClose) - 1 && memcmp(p, kArrayClose, sizeof(kArrayClose) - 1) == 0) {
-			--depth;
-			if (depth == 0) {
-				arrayClose = p;
-				break;
-			}
-			p += sizeof(kArrayClose) - 1;
-		} else {
-			++p;
-		}
-	}
-	if (!arrayClose || arrayClose <= arrayBody)
-		return false;
-
-	char tmplModel[32] {};
-	strlcpy(tmplModel, state.activeBridgeModel, sizeof(tmplModel));
-	char tmplTag[64] {};
-	int tagChars = snprintf(tmplTag, sizeof(tmplTag), "<string>%s</string>", tmplModel);
-	if (tagChars <= 0 || static_cast<size_t>(tagChars) >= sizeof(tmplTag))
-		return false;
-
-	const char *dictStart = nullptr;
-	const char *dictEnd = nullptr;
-	if (!findTemplateDict(arrayBody, arrayClose, tmplTag, static_cast<size_t>(tagChars), &dictStart, &dictEnd)) {
-		if (strcmp(tmplModel, kDefaultBridgeModel) == 0)
-			return false;
-		strlcpy(tmplModel, kDefaultBridgeModel, sizeof(tmplModel));
-		tagChars = snprintf(tmplTag, sizeof(tmplTag), "<string>%s</string>", tmplModel);
-		if (tagChars <= 0 || static_cast<size_t>(tagChars) >= sizeof(tmplTag))
-			return false;
-		if (!findTemplateDict(arrayBody, arrayClose, tmplTag, static_cast<size_t>(tagChars), &dictStart, &dictEnd))
-			return false;
-	}
-
-	size_t dictLen = static_cast<size_t>(dictEnd - dictStart);
-	size_t tmplTagLen = static_cast<size_t>(tagChars);
-	size_t tmplModelLen = strlen(tmplModel);
-	size_t maxDroppedLen = 0;
-	for (size_t i = 0; i < kDroppedBoardCount; ++i) {
-		size_t l = strlen(kDroppedBoardModels[i]);
-		if (l > maxDroppedLen)
-			maxDroppedLen = l;
-	}
-
-	size_t replCount = countTagOccurrences(dictStart, dictLen, tmplTag, tmplTagLen);
-	size_t extraPerRepl = (maxDroppedLen > tmplModelLen) ? (maxDroppedLen - tmplModelLen) : 0;
-	size_t maxCloneLen = dictLen + replCount * extraPerRepl + 1;
-	if (maxCloneLen > (kMaxManifestSize * 4))
-		return false;
-
-	size_t allocSize = srcLen + kDroppedBoardCount * maxCloneLen + 1;
-	char *buf = static_cast<char *>(IOMalloc(allocSize));
-	if (!buf)
-		return false;
-
-	size_t outPos = 0;
-	auto appendBytes = [&](const void *bytes, size_t n) -> bool {
-		if (outPos + n >= allocSize)
-			return false;
-		memcpy(buf + outPos, bytes, n);
-		outPos += n;
-		return true;
-	};
-
-	size_t prefixLen = static_cast<size_t>(arrayClose - src);
-	if (!appendBytes(src, prefixLen)) {
-		IOFree(buf, allocSize);
-		return false;
-	}
-
-	for (size_t i = 0; i < kDroppedBoardCount; ++i) {
-		const char *dropModel = kDroppedBoardModels[i];
-		char replTag[64] {};
-		int replChars = snprintf(replTag, sizeof(replTag), "<string>%s</string>", dropModel);
-		if (replChars <= 0 || static_cast<size_t>(replChars) >= sizeof(replTag)) {
-			IOFree(buf, allocSize);
-			return false;
-		}
-		if (!appendBytes("\n", 1)) {
-			IOFree(buf, allocSize);
-			return false;
-		}
-
-		size_t dPos = 0;
-		while (dPos < dictLen) {
-			const char *hit = findMemCaseInsensitive(dictStart + dPos, dictLen - dPos, tmplTag, tmplTagLen);
-			if (!hit) {
-				if (!appendBytes(dictStart + dPos, dictLen - dPos)) {
-					IOFree(buf, allocSize);
-					return false;
-				}
-				break;
-			}
-			size_t chunkLen = static_cast<size_t>(hit - (dictStart + dPos));
-			if (chunkLen > 0 && !appendBytes(dictStart + dPos, chunkLen)) {
-				IOFree(buf, allocSize);
-				return false;
-			}
-			if (!appendBytes(replTag, static_cast<size_t>(replChars))) {
-				IOFree(buf, allocSize);
-				return false;
-			}
-			dPos += chunkLen + tmplTagLen;
-		}
-	}
-
-	size_t suffixLen = static_cast<size_t>(srcEnd - arrayClose);
-	if (!appendBytes(arrayClose, suffixLen)) {
-		IOFree(buf, allocSize);
-		return false;
-	}
-	buf[outPos] = '\0';
-
-	*outBuf = buf;
-	*outLen = outPos;
-	*outAllocSize = allocSize;
-	return true;
-}
-
-bool autoPatchBuildManifest(vnode_t vp, vfs_context_t ctx, const char *sourcePath, const char **outShadowPath) {
+__attribute__((noinline)) bool autoPatchBuildManifest(vnode_t vp, vfs_context_t ctx,
+                                                      const char *sourcePath, bool allowInPlace,
+                                                      const char **outShadowPath) {
 	if (outShadowPath)
 		*outShadowPath = nullptr;
 	if (!vp || !ctx || !sourcePath || sourcePath[0] == '\0' || vnode_vtype(vp) != VREG)
 		return false;
 
-	if (const char *existingShadow = findShadowPathForSource(sourcePath)) {
+	char normPath[kVfsPathMax] {};
+	const char *canonicalPath = normalizeVfsPath(sourcePath, normPath, sizeof(normPath)) ? normPath : sourcePath;
+
+	if (const char *existingShadow = findShadowPathForSource(canonicalPath)) {
 		if (outShadowPath)
 			*outShadowPath = existingShadow;
 		return true;
@@ -441,12 +288,20 @@ bool autoPatchBuildManifest(vnode_t vp, vfs_context_t ctx, const char *sourcePat
 	struct vnode_attr va {};
 	VATTR_INIT(&va);
 	VATTR_WANTED(&va, va_data_size);
+	VATTR_WANTED(&va, va_modify_time);
 	if (vnode_getattr(vp, &va, ctx) != 0 || !VATTR_IS_SUPPORTED(&va, va_data_size))
 		return false;
 
 	uint64_t fileSize64 = va.va_data_size;
-	if (fileSize64 == 0 || fileSize64 > kMaxManifestSize)
+	int64_t mtimeSec = VATTR_IS_SUPPORTED(&va, va_modify_time) ? static_cast<int64_t>(va.va_modify_time.tv_sec) : 0;
+	if (VATTR_IS_SUPPORTED(&va, va_modify_time) && isCachedPatched(canonicalPath, fileSize64, mtimeSec))
+		return true;
+
+	if (fileSize64 == 0 || fileSize64 > kMaxManifestSize) {
+		SYSLOG_COND(state.isDebug, "t2fixup", "autoPatchBuildManifest: skipping %s (size=%llu, limit=%zu)",
+		            canonicalPath, static_cast<unsigned long long>(fileSize64), kMaxManifestSize);
 		return false;
+	}
 
 	size_t fileSize = static_cast<size_t>(fileSize64);
 	size_t srcAlloc = fileSize + 1;
@@ -463,22 +318,26 @@ bool autoPatchBuildManifest(vnode_t vp, vfs_context_t ctx, const char *sourcePat
 	}
 	srcBuf[fileSize] = '\0';
 
-	constexpr const char kProbeTag[] = "<string>j680ap</string>";
-	if (findMemCaseInsensitive(srcBuf, fileSize, kProbeTag, sizeof(kProbeTag) - 1) != nullptr) {
-		IOFree(srcBuf, srcAlloc);
-		return true;
-	}
-
 	char *patchedBuf = nullptr;
 	size_t patchedLen = 0;
 	size_t patchedAlloc = 0;
-	bool cloned = cloneManifestBuffer(srcBuf, fileSize, &patchedBuf, &patchedLen, &patchedAlloc);
+	size_t clonedCount = 0;
+	CloneManifestResult cloneRes = cloneBuildManifest(srcBuf, fileSize,
+	                                                  state.activeBridgeModel, kDefaultBridgeModel,
+	                                                  kernelManifestAlloc, kernelManifestFree,
+	                                                  &patchedBuf, &patchedLen, &patchedAlloc, &clonedCount);
 	IOFree(srcBuf, srcAlloc);
-	if (!cloned || !patchedBuf)
+
+	if (cloneRes == CloneManifestResult::AlreadyCovered) {
+		if (VATTR_IS_SUPPORTED(&va, va_modify_time))
+			recordCachedPatched(canonicalPath, fileSize64, mtimeSec);
+		return true;
+	}
+	if (cloneRes != CloneManifestResult::Patched || !patchedBuf)
 		return false;
 
-	int writeErr = EOVERFLOW;
-	if (patchedLen <= INT32_MAX) {
+	int writeErr = EROFS;
+	if (allowInPlace && patchedLen <= INT32_MAX) {
 		int wresid = 0;
 		writeErr = vn_rdwr(UIO_WRITE, vp, patchedBuf, static_cast<int>(patchedLen), 0, UIO_SYSSPACE,
 		                   0, vfs_context_ucred(ctx), &wresid, vfs_context_proc(ctx));
@@ -486,8 +345,15 @@ bool autoPatchBuildManifest(vnode_t vp, vfs_context_t ctx, const char *sourcePat
 			VATTR_INIT(&va);
 			VATTR_SET(&va, va_data_size, patchedLen);
 			vnode_setattr(vp, &va, ctx);
-			SYSLOG("t2fixup", "autoPatchBuildManifest: in-place injected %zu identities (%zu -> %zu bytes)",
-			       kDroppedBoardCount, fileSize, patchedLen);
+
+			VATTR_INIT(&va);
+			VATTR_WANTED(&va, va_modify_time);
+			if (vnode_getattr(vp, &va, ctx) == 0 && VATTR_IS_SUPPORTED(&va, va_modify_time)) {
+				recordCachedPatched(canonicalPath, patchedLen, static_cast<int64_t>(va.va_modify_time.tv_sec));
+			}
+
+			SYSLOG("t2fixup", "autoPatchBuildManifest: in-place injected %zu identities into %s (%zu -> %zu bytes)",
+			       clonedCount, canonicalPath, fileSize, patchedLen);
 			IOFree(patchedBuf, patchedAlloc);
 			return true;
 		}
@@ -502,7 +368,7 @@ bool autoPatchBuildManifest(vnode_t vp, vfs_context_t ctx, const char *sourcePat
 	}
 	if (slotIdx >= kShadowSlotCount) {
 		SYSLOG("t2fixup", "autoPatchBuildManifest: all %zu shadow slots occupied; skipping %s",
-		       kShadowSlotCount, sourcePath);
+		       kShadowSlotCount, canonicalPath);
 		IOFree(patchedBuf, patchedAlloc);
 		return false;
 	}
@@ -513,7 +379,7 @@ bool autoPatchBuildManifest(vnode_t vp, vfs_context_t ctx, const char *sourcePat
 	else
 		snprintf(slot.shadowPath, sizeof(slot.shadowPath), "/private/tmp/BuildManifest_T2_%zu.plist", slotIdx);
 
-	SYSLOG("t2fixup", "autoPatchBuildManifest: in-place write failed (%d), deploying shadow manifest %s",
+	SYSLOG("t2fixup", "autoPatchBuildManifest: in-place write skipped/failed (%d), deploying shadow manifest %s",
 	       writeErr, slot.shadowPath);
 
 	vnode_t shadowVp = nullptr;
@@ -537,12 +403,12 @@ bool autoPatchBuildManifest(vnode_t vp, vfs_context_t ctx, const char *sourcePat
 		return false;
 	}
 
-	strlcpy(slot.sourcePath, sourcePath, sizeof(slot.sourcePath));
+	strlcpy(slot.sourcePath, canonicalPath, sizeof(slot.sourcePath));
 	__atomic_store_n(&slot.ready, true, __ATOMIC_RELEASE);
 	if (outShadowPath)
 		*outShadowPath = slot.shadowPath;
-	SYSLOG("t2fixup", "autoPatchBuildManifest: shadow manifest deployed to %s (%zu bytes)",
-	       slot.shadowPath, patchedLen);
+	SYSLOG("t2fixup", "autoPatchBuildManifest: shadow manifest deployed to %s (%zu identities, %zu bytes)",
+	       slot.shadowPath, clonedCount, patchedLen);
 	return true;
 }
 
@@ -558,11 +424,12 @@ __attribute__((noinline)) int lookupWithAliasAndPatch(const char *path, int flag
 	int rc = orgVnodeLookup(lookupPath, flags, vpp, ctx);
 	if (rc == 0 && vpp && *vpp && (isManifestPath || strstr(lookupPath, "BuildManifest.plist") != nullptr)) {
 		const char *shadowPath = nullptr;
-		if (acquireManifestBuilder()) {
-			autoPatchBuildManifest(*vpp, ctx, lookupPath, &shadowPath);
-			releaseManifestBuilder();
-		} else {
-			shadowPath = findShadowPathForSource(lookupPath);
+		{
+			ManifestLockGuard guard;
+			if (guard.locked())
+				autoPatchBuildManifest(*vpp, ctx, lookupPath, true, &shadowPath);
+			else
+				shadowPath = findShadowPathForSource(lookupPath);
 		}
 		if (shadowPath) {
 			vnode_put(*vpp);
@@ -613,13 +480,72 @@ int callNameiWithPath(void *rawNdp, const char *redirectPath) {
 	return rc;
 }
 
-__attribute__((noinline)) int nameiAliasedPath(void *rawNdp, const char *pathBuf) {
+__attribute__((noinline)) int nameiAliasedPath(void *rawNdp, const char *pathBuf, bool *didHandle) {
 	char aliasBuf[kVfsPathMax] {};
 	if (shouldAliasManifest(pathBuf, aliasBuf, sizeof(aliasBuf))) {
 		SYSLOG_COND(state.isDebug, "t2fixup", "namei: aliased manifest %s -> %s", pathBuf, aliasBuf);
+		*didHandle = true;
 		return callNameiWithPath(rawNdp, aliasBuf);
 	}
-	return orgNamei(rawNdp);
+	return 0;
+}
+
+// Isolated stack frame so normal pass-through namei() calls pop pathBuf before orgNamei runs.
+__attribute__((noinline)) int handleNameiIntercept(void *rawNdp, bool *didHandle) {
+	auto *ndp = static_cast<T2NameiData *>(rawNdp);
+	char pathBuf[kVfsPathMax] {};
+	size_t copied = 0;
+	int copyErr = 0;
+	if (ndp->ni_segflg == UIO_USERSPACE || ndp->ni_segflg == UIO_USERSPACE32 || ndp->ni_segflg == UIO_USERSPACE64) {
+		copyErr = copyinstr(ndp->ni_dirp, pathBuf, sizeof(pathBuf), &copied);
+	} else {
+		copyErr = copystr(reinterpret_cast<const void *>(ndp->ni_dirp), pathBuf, sizeof(pathBuf), &copied);
+	}
+	if (copyErr != 0 || pathBuf[0] == '\0' || isShadowManifestPath(pathBuf))
+		return 0;
+
+	bool isManifestPath = strstr(pathBuf, "BuildManifest.plist") != nullptr;
+	if (!isManifestPath && !isManifestCandidatePath(pathBuf))
+		return 0;
+
+	if (!isProcessScopedForVfs())
+		return 0;
+
+	if (isManifestPath) {
+		const char *shadowPath = findShadowPathForSource(pathBuf);
+		if (!shadowPath) {
+			ManifestLockGuard guard;
+			if (guard.locked()) {
+				shadowPath = findShadowPathForSource(pathBuf);
+				if (!shadowPath) {
+					vfs_context_t ctx = vfs_context_current();
+					vnode_t vp = nullptr;
+					int openMode = FREAD | FWRITE;
+					int openErr = vnode_open(pathBuf, openMode, 0, 0, &vp, ctx);
+					if (openErr != 0 || !vp) {
+						vp = nullptr;
+						if (openErr == EROFS || openErr == EACCES || openErr == EPERM) {
+							openMode = FREAD;
+							openErr = vnode_open(pathBuf, openMode, 0, 0, &vp, ctx);
+						}
+					}
+					if (openErr == 0 && vp) {
+						autoPatchBuildManifest(vp, ctx, pathBuf, (openMode & FWRITE) != 0, &shadowPath);
+						vnode_close(vp, openMode, ctx);
+					}
+				}
+			}
+		}
+		if (shadowPath) {
+			SYSLOG_COND(state.isDebug, "t2fixup", "namei: redirecting %s -> shadow %s",
+			            pathBuf, shadowPath);
+			*didHandle = true;
+			return callNameiWithPath(rawNdp, shadowPath);
+		}
+		return 0;
+	}
+
+	return nameiAliasedPath(rawNdp, pathBuf, didHandle);
 }
 
 int hookNamei(void *rawNdp) {
@@ -630,43 +556,12 @@ int hookNamei(void *rawNdp) {
 	if (!ndp || !ndp->ni_dirp || state.isDormant || isCurrentThreadManifestBuilder())
 		return orgNamei(rawNdp);
 
-	char pathBuf[kVfsPathMax] {};
-	size_t copied = 0;
-	int copyErr = 0;
-	if (ndp->ni_segflg == UIO_USERSPACE || ndp->ni_segflg == UIO_USERSPACE32 || ndp->ni_segflg == UIO_USERSPACE64) {
-		copyErr = copyinstr(ndp->ni_dirp, pathBuf, sizeof(pathBuf), &copied);
-	} else {
-		copyErr = copystr(reinterpret_cast<const void *>(ndp->ni_dirp), pathBuf, sizeof(pathBuf), &copied);
-	}
-	if (copyErr != 0 || pathBuf[0] == '\0' || isShadowManifestPath(pathBuf))
-		return orgNamei(rawNdp);
+	bool didHandle = false;
+	int rc = handleNameiIntercept(rawNdp, &didHandle);
+	if (didHandle)
+		return rc;
 
-	bool isManifestPath = strstr(pathBuf, "BuildManifest.plist") != nullptr;
-	if (!isManifestPath && !isManifestCandidatePath(pathBuf))
-		return orgNamei(rawNdp);
-
-	if (!isProcessScopedForVfs())
-		return orgNamei(rawNdp);
-
-	if (isManifestPath) {
-		const char *shadowPath = findShadowPathForSource(pathBuf);
-		if (!shadowPath && acquireManifestBuilder()) {
-			vfs_context_t ctx = vfs_context_current();
-			vnode_t vp = nullptr;
-			if (vnode_open(pathBuf, FREAD, 0, 0, &vp, ctx) == 0 && vp) {
-				autoPatchBuildManifest(vp, ctx, pathBuf, &shadowPath);
-				vnode_close(vp, FREAD, ctx);
-			}
-			releaseManifestBuilder();
-		}
-		if (shadowPath) {
-			SYSLOG_COND(state.isDebug, "t2fixup", "namei: redirecting %s -> shadow %s",
-			            pathBuf, shadowPath);
-			return callNameiWithPath(rawNdp, shadowPath);
-		}
-	}
-
-	return nameiAliasedPath(rawNdp, pathBuf);
+	return orgNamei(rawNdp);
 }
 
 struct Stage2Site {
@@ -810,6 +705,12 @@ void hookCsValidatePage(vnode_t vp, void *pager, uint64_t pageOffset, const void
 } // namespace
 
 void installVfsHooks(KernelPatcher &patcher) {
+	if (!sManifestLock) {
+		sManifestLock = IOLockAlloc();
+		if (!sManifestLock)
+			SYSLOG("t2fixup", "Failed to allocate manifest mutex; BuildManifest patching disabled");
+	}
+
 	if (state.enableCsPage) {
 		KernelPatcher::RouteRequest csReq("_cs_validate_page", hookCsValidatePage, orgCsValidatePage);
 		if (patcher.routeMultipleLong(KernelPatcher::KernelID, &csReq, 1)) {

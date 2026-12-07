@@ -9,7 +9,7 @@ When a dropped T2 Mac boots or installs macOS Tahoe, `T2TahoeFixup` performs fou
 1. Forces software SEP/credential fallback in `AppleCredentialManager` so SEP power management and credential handling do not expect a matching Tahoe bridgeOS coprocessor.
 2. Publishes the active target board ID and bridge model (`bridge-model`, `BridgeOSHardwareModel`, `board-id`, `target-type`, `DeviceClass`) across IODeviceTree and matching IOService entries.
 3. Spoofs `kern.hv_vmm_present=1`, `hw.model`, and `hw.target` selectively for macOS installer and update daemons.
-4. Aliases dropped board-ID and bridge-model manifest paths at the VFS layer and dynamically clones `BuildManifest.plist` identities (falling back to a shadow manifest when the source volume is read-only).
+4. Aliases dropped board-ID and bridge-model manifest paths at the VFS layer and dynamically clones all `BuildManifest.plist` identity variants with each dropped model's real `ApBoardID`, `DeviceClass`, `Ap,Target`, and `Ap,TargetType` (falling back to a shadow manifest when the source volume is read-only).
 
 `AppleImage4` trust evaluation is intentionally not hooked; sealed ARV root-hash authentication on dropped T2 models should be handled in boot configuration rather than bypassing Image4 verification in kernel space.
 
@@ -45,7 +45,7 @@ Genuine natively supported T2 Macs running their own board IDs remain dormant un
 Requires Xcode command line tools (`clang++`, `strip`, `zip`) plus `MacKernelSDK` and the `Lilu` debug SDK (fetched into the repository root by `make deps`):
 
 ```sh
-make deps && make all
+make deps && make test && make all
 ```
 
 Outputs `Release` and `Debug` kext bundles and zip archives under `build/`.

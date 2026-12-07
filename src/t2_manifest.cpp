@@ -1,0 +1,589 @@
+#include "t2_manifest.hpp"
+
+#include <string.h>
+
+namespace t2fixup {
+
+const DroppedT2Identity kDroppedT2Identities[kDroppedIdentityCount] = {
+	{ "j680ap",  "0x0B", "J680MacAP",  "j680mac"  }, // MacBookPro15,1
+	{ "j137ap",  "0x0A", "J137MacAP",  "j137mac"  }, // iMacPro1,1
+	{ "j140kap", "0x17", "J140kMacAP", "j140kmac" }, // MacBookAir8,1
+	{ "j140aap", "0x37", "J140aMacAP", "j140amac" }, // MacBookAir8,2
+	{ "j132ap",  "0x0C", "J132MacAP",  "j132mac"  }, // MacBookPro15,2
+	{ "j174ap",  "0x0E", "J174MacAP",  "j174mac"  }, // Macmini8,1
+	{ "j780ap",  "0x07", "J780MacAP",  "j780mac"  }, // MacBookPro15,3
+	{ "j213ap",  "0x18", "J213MacAP",  "j213mac"  }, // MacBookPro15,4
+	{ "j223ap",  "0x3B", "J223MacAP",  "j223mac"  }, // MacBookPro16,3
+	{ "j230kap", "0x3F", "J230kMacAP", "j230kmac" }, // MacBookAir9,1
+};
+
+namespace {
+
+constexpr uint64_t kT2ChipId = 0x8012;
+
+constexpr char kBuildIdsKey[] = "<key>BuildIdentities</key>";
+constexpr char kArrayOpen[] = "<array>";
+constexpr char kArrayClose[] = "</array>";
+constexpr char kDictOpen[] = "<dict>";
+constexpr char kDictClose[] = "</dict>";
+constexpr char kStringOpen[] = "<string>";
+constexpr char kStringClose[] = "</string>";
+
+constexpr char kKeyApBoardId[] = "<key>ApBoardID</key>";
+constexpr char kKeyApChipId[] = "<key>ApChipID</key>";
+constexpr char kKeyDeviceClass[] = "<key>DeviceClass</key>";
+constexpr char kKeyApTarget[] = "<key>Ap,Target</key>";
+constexpr char kKeyApTargetType[] = "<key>Ap,TargetType</key>";
+constexpr char kKeyVariant[] = "<key>Variant</key>";
+
+inline char toLowerAscii(char c) {
+	return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c;
+}
+
+inline bool isAsciiSpace(char c) {
+	return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+bool iequalsSpan(const char *a, size_t aLen, const char *b, size_t bLen) {
+	if (aLen != bLen)
+		return false;
+	for (size_t i = 0; i < aLen; ++i) {
+		if (toLowerAscii(a[i]) != toLowerAscii(b[i]))
+			return false;
+	}
+	return true;
+}
+
+const char *findExact(const char *haystack, size_t haystackLen, const char *needle, size_t needleLen) {
+	if (!haystack || !needle || needleLen == 0 || haystackLen < needleLen)
+		return nullptr;
+	size_t limit = haystackLen - needleLen;
+	for (size_t i = 0; i <= limit; ++i) {
+		if (memcmp(haystack + i, needle, needleLen) == 0)
+			return haystack + i;
+	}
+	return nullptr;
+}
+
+const char *findCaseInsensitive(const char *haystack, size_t haystackLen, const char *needle, size_t needleLen) {
+	if (!haystack || !needle || needleLen == 0 || haystackLen < needleLen)
+		return nullptr;
+	size_t limit = haystackLen - needleLen;
+	for (size_t i = 0; i <= limit; ++i) {
+		size_t j = 0;
+		while (j < needleLen && toLowerAscii(haystack[i + j]) == toLowerAscii(needle[j]))
+			++j;
+		if (j == needleLen)
+			return haystack + i;
+	}
+	return nullptr;
+}
+
+bool parseHexU64(const char *s, size_t len, uint64_t *out) {
+	if (!s || len == 0 || !out)
+		return false;
+	size_t i = 0;
+	if (len >= 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+		i = 2;
+	if (i >= len)
+		return false;
+
+	uint64_t value = 0;
+	for (; i < len; ++i) {
+		char c = s[i];
+		uint64_t digit = 0;
+		if (c >= '0' && c <= '9')
+			digit = static_cast<uint64_t>(c - '0');
+		else if (c >= 'a' && c <= 'f')
+			digit = static_cast<uint64_t>(c - 'a' + 10);
+		else if (c >= 'A' && c <= 'F')
+			digit = static_cast<uint64_t>(c - 'A' + 10);
+		else
+			return false;
+
+		if (value > (UINT64_MAX >> 4))
+			return false;
+		value = (value << 4) | digit;
+	}
+	*out = value;
+	return true;
+}
+
+constexpr uint32_t kSpanNone = UINT32_MAX;
+
+struct ValueSpan {
+	uint32_t start;
+	uint32_t end;
+
+	bool found() const {
+		return start != kSpanNone;
+	}
+};
+
+ValueSpan findKeyStringSpan(const char *dictStart, size_t dictLen, const char *keyTag, size_t keyTagLen) {
+	const char *hit = findExact(dictStart, dictLen, keyTag, keyTagLen);
+	if (!hit)
+		return { kSpanNone, 0 };
+
+	size_t pos = static_cast<size_t>(hit - dictStart) + keyTagLen;
+	while (pos < dictLen && isAsciiSpace(dictStart[pos]))
+		++pos;
+
+	constexpr size_t kStrOpenLen = sizeof(kStringOpen) - 1;
+	constexpr size_t kStrCloseLen = sizeof(kStringClose) - 1;
+	if (pos + kStrOpenLen > dictLen || memcmp(dictStart + pos, kStringOpen, kStrOpenLen) != 0)
+		return { kSpanNone, 0 };
+
+	size_t valStart = pos + kStrOpenLen;
+	const char *closeHit = findExact(dictStart + valStart, dictLen - valStart, kStringClose, kStrCloseLen);
+	if (!closeHit)
+		return { kSpanNone, 0 };
+
+	size_t valEnd = static_cast<size_t>(closeHit - dictStart);
+	if (valEnd >= kSpanNone)
+		return { kSpanNone, 0 };
+	return { static_cast<uint32_t>(valStart), static_cast<uint32_t>(valEnd) };
+}
+
+struct TemplateDict {
+	const char *start;
+	uint32_t len;
+	ValueSpan variant;
+	ValueSpan apBoardId;
+	ValueSpan deviceClass;
+	ValueSpan apTarget;
+	ValueSpan apTargetType;
+};
+
+struct PatchSpan {
+	uint32_t start;
+	uint32_t end;
+	const char *replacement;
+	uint32_t replLen;
+};
+
+size_t buildPatchSpans(const TemplateDict &tmpl, const DroppedT2Identity &drop, PatchSpan (&spans)[4]) {
+	size_t count = 0;
+	auto addSpan = [&](const ValueSpan &vs, const char *repl) {
+		if (!vs.found() || !repl)
+			return;
+		spans[count++] = { vs.start, vs.end, repl, static_cast<uint32_t>(strlen(repl)) };
+	};
+
+	addSpan(tmpl.apBoardId, drop.apBoardId);
+	addSpan(tmpl.deviceClass, drop.bridgeModel);
+	addSpan(tmpl.apTarget, drop.apTarget);
+	addSpan(tmpl.apTargetType, drop.apTargetType);
+
+	for (size_t i = 1; i < count; ++i) {
+		PatchSpan key = spans[i];
+		size_t j = i;
+		while (j > 0 && spans[j - 1].start > key.start) {
+			spans[j] = spans[j - 1];
+			--j;
+		}
+		spans[j] = key;
+	}
+
+	// Guard against overlapping spans if a malformed plist repeats tags unexpectedly.
+	size_t valid = 0;
+	for (size_t i = 0; i < count; ++i) {
+		if (valid > 0 && spans[i].start < spans[valid - 1].end)
+			continue;
+		spans[valid++] = spans[i];
+	}
+	return valid;
+}
+
+bool findBuildIdentitiesArray(const char *src, size_t srcLen, const char **arrayBodyOut, const char **arrayCloseOut) {
+	constexpr size_t kKeyLen = sizeof(kBuildIdsKey) - 1;
+	constexpr size_t kOpenLen = sizeof(kArrayOpen) - 1;
+	constexpr size_t kCloseLen = sizeof(kArrayClose) - 1;
+
+	const char *keyPos = findExact(src, srcLen, kBuildIdsKey, kKeyLen);
+	if (!keyPos)
+		return false;
+
+	const char *srcEnd = src + srcLen;
+	const char *arrayOpen = findExact(keyPos + kKeyLen, static_cast<size_t>(srcEnd - (keyPos + kKeyLen)),
+	                                  kArrayOpen, kOpenLen);
+	if (!arrayOpen)
+		return false;
+
+	const char *arrayBody = arrayOpen + kOpenLen;
+	int depth = 1;
+	for (const char *p = arrayBody; p < srcEnd;) {
+		size_t rem = static_cast<size_t>(srcEnd - p);
+		if (rem >= kOpenLen && memcmp(p, kArrayOpen, kOpenLen) == 0) {
+			++depth;
+			p += kOpenLen;
+		} else if (rem >= kCloseLen && memcmp(p, kArrayClose, kCloseLen) == 0) {
+			--depth;
+			if (depth == 0) {
+				if (p <= arrayBody)
+					return false;
+				*arrayBodyOut = arrayBody;
+				*arrayCloseOut = p;
+				return true;
+			}
+			p += kCloseLen;
+		} else {
+			++p;
+		}
+	}
+	return false;
+}
+
+template <typename Callback>
+void forEachTopLevelDict(const char *arrayBody, const char *arrayClose, Callback &&fn) {
+	constexpr size_t kOpenLen = sizeof(kDictOpen) - 1;
+	constexpr size_t kCloseLen = sizeof(kDictClose) - 1;
+
+	int depth = 0;
+	const char *curStart = nullptr;
+	const char *p = arrayBody;
+
+	while (p < arrayClose) {
+		size_t rem = static_cast<size_t>(arrayClose - p);
+		if (rem >= kOpenLen && memcmp(p, kDictOpen, kOpenLen) == 0) {
+			if (depth == 0)
+				curStart = p;
+			++depth;
+			p += kOpenLen;
+			continue;
+		}
+		if (rem >= kCloseLen && memcmp(p, kDictClose, kCloseLen) == 0) {
+			if (depth > 0)
+				--depth;
+			if (depth == 0 && curStart != nullptr) {
+				const char *curEnd = p + kCloseLen;
+				fn(curStart, static_cast<size_t>(curEnd - curStart));
+				curStart = nullptr;
+			}
+			p += kCloseLen;
+			continue;
+		}
+		++p;
+	}
+}
+
+size_t collectTemplateDicts(const char *arrayBody, const char *arrayClose,
+                            const char *bridgeModel, TemplateDict (&out)[kMaxTemplateDicts]) {
+	if (!bridgeModel || bridgeModel[0] == '\0')
+		return 0;
+
+	size_t modelLen = strlen(bridgeModel);
+	size_t count = 0;
+
+	forEachTopLevelDict(arrayBody, arrayClose, [&](const char *dStart, size_t dLen) {
+		if (count >= kMaxTemplateDicts)
+			return;
+
+		ValueSpan chipSpan = findKeyStringSpan(dStart, dLen, kKeyApChipId, sizeof(kKeyApChipId) - 1);
+		if (chipSpan.found()) {
+			uint64_t chipVal = 0;
+			if (!parseHexU64(dStart + chipSpan.start, chipSpan.end - chipSpan.start, &chipVal) ||
+			    chipVal != kT2ChipId) {
+				return;
+			}
+		}
+
+		ValueSpan dcSpan = findKeyStringSpan(dStart, dLen, kKeyDeviceClass, sizeof(kKeyDeviceClass) - 1);
+		if (dcSpan.found()) {
+			if (!iequalsSpan(dStart + dcSpan.start, dcSpan.end - dcSpan.start, bridgeModel, modelLen))
+				return;
+		} else {
+			// Fallback for synthetic manifests that omit <key>DeviceClass</key>.
+			constexpr size_t kStrOpenLen = sizeof(kStringOpen) - 1;
+			constexpr size_t kStrCloseLen = sizeof(kStringClose) - 1;
+			const char *hit = findCaseInsensitive(dStart, dLen, bridgeModel, modelLen);
+			if (!hit)
+				return;
+			size_t valStart = static_cast<size_t>(hit - dStart);
+			size_t valEnd = valStart + modelLen;
+			if (valStart < kStrOpenLen || valEnd + kStrCloseLen > dLen || valEnd >= kSpanNone ||
+			    memcmp(dStart + valStart - kStrOpenLen, kStringOpen, kStrOpenLen) != 0 ||
+			    memcmp(dStart + valEnd, kStringClose, kStrCloseLen) != 0) {
+				return;
+			}
+			dcSpan = { static_cast<uint32_t>(valStart), static_cast<uint32_t>(valEnd) };
+		}
+
+		if (dLen >= kSpanNone)
+			return;
+
+		TemplateDict &td = out[count++];
+		td.start = dStart;
+		td.len = static_cast<uint32_t>(dLen);
+		td.variant = findKeyStringSpan(dStart, dLen, kKeyVariant, sizeof(kKeyVariant) - 1);
+		td.apBoardId = findKeyStringSpan(dStart, dLen, kKeyApBoardId, sizeof(kKeyApBoardId) - 1);
+		td.deviceClass = dcSpan;
+		td.apTarget = findKeyStringSpan(dStart, dLen, kKeyApTarget, sizeof(kKeyApTarget) - 1);
+		td.apTargetType = findKeyStringSpan(dStart, dLen, kKeyApTargetType, sizeof(kKeyApTargetType) - 1);
+	});
+
+	return count;
+}
+
+bool variantsMatch(const TemplateDict &tmpl, const char *dStart, const ValueSpan &otherVar) {
+	if (!tmpl.variant.found() && !otherVar.found())
+		return true;
+	if (!tmpl.variant.found() || !otherVar.found())
+		return false;
+	return iequalsSpan(tmpl.start + tmpl.variant.start, tmpl.variant.end - tmpl.variant.start,
+	                   dStart + otherVar.start, otherVar.end - otherVar.start);
+}
+
+} // namespace
+
+CloneManifestResult cloneBuildManifest(const char *src, size_t srcLen,
+                                       const char *preferredBridgeModel,
+                                       const char *fallbackBridgeModel,
+                                       ManifestAllocFn allocFn,
+                                       ManifestFreeFn freeFn,
+                                       char **outBuf,
+                                       size_t *outLen,
+                                       size_t *outAllocSize,
+                                       size_t *outClonedCount) {
+	if (outBuf) *outBuf = nullptr;
+	if (outLen) *outLen = 0;
+	if (outAllocSize) *outAllocSize = 0;
+	if (outClonedCount) *outClonedCount = 0;
+
+	if (!src || srcLen == 0 || srcLen > kMaxManifestSize || !allocFn || !freeFn ||
+	    !outBuf || !outLen || !outAllocSize) {
+		return CloneManifestResult::Failed;
+	}
+
+	const char *arrayBody = nullptr;
+	const char *arrayClose = nullptr;
+	if (!findBuildIdentitiesArray(src, srcLen, &arrayBody, &arrayClose))
+		return CloneManifestResult::Failed;
+
+	TemplateDict tmplDicts[kMaxTemplateDicts] {};
+	size_t tmplCount = collectTemplateDicts(arrayBody, arrayClose, preferredBridgeModel, tmplDicts);
+	if (tmplCount == 0 && fallbackBridgeModel && fallbackBridgeModel[0] != '\0' &&
+	    (!preferredBridgeModel ||
+	     !iequalsSpan(preferredBridgeModel, strlen(preferredBridgeModel),
+	                  fallbackBridgeModel, strlen(fallbackBridgeModel)))) {
+		tmplCount = collectTemplateDicts(arrayBody, arrayClose, fallbackBridgeModel, tmplDicts);
+	}
+	if (tmplCount == 0)
+		return CloneManifestResult::Failed;
+
+	uint64_t droppedBoardVals[kDroppedIdentityCount] {};
+	for (size_t d = 0; d < kDroppedIdentityCount; ++d) {
+		if (!parseHexU64(kDroppedT2Identities[d].apBoardId,
+		                 strlen(kDroppedT2Identities[d].apBoardId),
+		                 &droppedBoardVals[d])) {
+			return CloneManifestResult::Failed;
+		}
+	}
+
+	// Mark any (template variant, dropped T2 model) pair that already exists in BuildIdentities.
+	// When ApBoardID is present on the template, require a matching real ApBoardID so manifests
+	// previously mangled by 1.0.26 (which cloned DeviceClass while keeping 0x3E) are still fixed.
+	bool covered[kMaxTemplateDicts][kDroppedIdentityCount] {};
+	forEachTopLevelDict(arrayBody, arrayClose, [&](const char *dStart, size_t dLen) {
+		ValueSpan chipSpan = findKeyStringSpan(dStart, dLen, kKeyApChipId, sizeof(kKeyApChipId) - 1);
+		if (chipSpan.found()) {
+			uint64_t chipVal = 0;
+			if (!parseHexU64(dStart + chipSpan.start, chipSpan.end - chipSpan.start, &chipVal) ||
+			    chipVal != kT2ChipId) {
+				return;
+			}
+		}
+
+		ValueSpan bidSpan = findKeyStringSpan(dStart, dLen, kKeyApBoardId, sizeof(kKeyApBoardId) - 1);
+		ValueSpan dcSpan = findKeyStringSpan(dStart, dLen, kKeyDeviceClass, sizeof(kKeyDeviceClass) - 1);
+		ValueSpan varSpan = findKeyStringSpan(dStart, dLen, kKeyVariant, sizeof(kKeyVariant) - 1);
+
+		uint64_t bidVal = 0;
+		bool hasBid = bidSpan.found() &&
+		              parseHexU64(dStart + bidSpan.start, bidSpan.end - bidSpan.start, &bidVal);
+
+		for (size_t d = 0; d < kDroppedIdentityCount; ++d) {
+			const DroppedT2Identity &drop = kDroppedT2Identities[d];
+			bool dcMatches = dcSpan.found() &&
+			                 iequalsSpan(dStart + dcSpan.start, dcSpan.end - dcSpan.start,
+			                             drop.bridgeModel, strlen(drop.bridgeModel));
+
+			for (size_t t = 0; t < tmplCount; ++t) {
+				if (covered[t][d])
+					continue;
+				if (!variantsMatch(tmplDicts[t], dStart, varSpan))
+					continue;
+
+				if (tmplDicts[t].apBoardId.found()) {
+					if (hasBid && bidVal == droppedBoardVals[d])
+						covered[t][d] = true;
+				} else if (dcMatches) {
+					covered[t][d] = true;
+				}
+			}
+		}
+	});
+
+	size_t missingCount = 0;
+	size_t addedBytes = 0;
+	for (size_t t = 0; t < tmplCount; ++t) {
+		for (size_t d = 0; d < kDroppedIdentityCount; ++d) {
+			if (covered[t][d])
+				continue;
+
+			PatchSpan spans[4] {};
+			size_t spanCount = buildPatchSpans(tmplDicts[t], kDroppedT2Identities[d], spans);
+			size_t clonedLen = tmplDicts[t].len;
+			for (size_t s = 0; s < spanCount; ++s) {
+				size_t oldLen = spans[s].end - spans[s].start;
+				if (spans[s].replLen >= oldLen) {
+					size_t delta = spans[s].replLen - oldLen;
+					if (clonedLen > kMaxPatchedManifestSize - delta)
+						return CloneManifestResult::Failed;
+					clonedLen += delta;
+				} else {
+					clonedLen -= (oldLen - spans[s].replLen);
+				}
+			}
+
+			if (clonedLen + 1 > kMaxPatchedManifestSize - addedBytes)
+				return CloneManifestResult::Failed;
+			addedBytes += 1 + clonedLen; // leading '\n' + cloned dict
+			++missingCount;
+		}
+	}
+
+	if (missingCount == 0)
+		return CloneManifestResult::AlreadyCovered;
+
+	if (srcLen > kMaxPatchedManifestSize - addedBytes)
+		return CloneManifestResult::Failed;
+
+	size_t totalOutLen = srcLen + addedBytes;
+	size_t allocSize = totalOutLen + 1;
+	char *buf = static_cast<char *>(allocFn(allocSize));
+	if (!buf)
+		return CloneManifestResult::Failed;
+
+	size_t outPos = 0;
+	auto appendBytes = [&](const void *bytes, size_t n) -> bool {
+		if (n == 0)
+			return true;
+		if (outPos + n > totalOutLen)
+			return false;
+		memcpy(buf + outPos, bytes, n);
+		outPos += n;
+		return true;
+	};
+
+	const char *srcEnd = src + srcLen;
+	size_t prefixLen = static_cast<size_t>(arrayClose - src);
+	if (!appendBytes(src, prefixLen)) {
+		freeFn(buf, allocSize);
+		return CloneManifestResult::Failed;
+	}
+
+	for (size_t t = 0; t < tmplCount; ++t) {
+		const TemplateDict &tmpl = tmplDicts[t];
+		for (size_t d = 0; d < kDroppedIdentityCount; ++d) {
+			if (covered[t][d])
+				continue;
+
+			PatchSpan spans[4] {};
+			size_t spanCount = buildPatchSpans(tmpl, kDroppedT2Identities[d], spans);
+			if (!appendBytes("\n", 1)) {
+				freeFn(buf, allocSize);
+				return CloneManifestResult::Failed;
+			}
+
+			size_t cursor = 0;
+			for (size_t s = 0; s < spanCount; ++s) {
+				if (!appendBytes(tmpl.start + cursor, spans[s].start - cursor) ||
+				    !appendBytes(spans[s].replacement, spans[s].replLen)) {
+					freeFn(buf, allocSize);
+					return CloneManifestResult::Failed;
+				}
+				cursor = spans[s].end;
+			}
+			if (!appendBytes(tmpl.start + cursor, tmpl.len - cursor)) {
+				freeFn(buf, allocSize);
+				return CloneManifestResult::Failed;
+			}
+		}
+	}
+
+	size_t suffixLen = static_cast<size_t>(srcEnd - arrayClose);
+	if (!appendBytes(arrayClose, suffixLen) || outPos != totalOutLen) {
+		freeFn(buf, allocSize);
+		return CloneManifestResult::Failed;
+	}
+
+	buf[outPos] = '\0';
+	*outBuf = buf;
+	*outLen = outPos;
+	*outAllocSize = allocSize;
+	if (outClonedCount)
+		*outClonedCount = missingCount;
+	return CloneManifestResult::Patched;
+}
+
+bool normalizeVfsPath(const char *inPath, char *outPath, size_t outSize) {
+	if (!inPath || !outPath || outSize < 2 || inPath[0] == '\0')
+		return false;
+
+	size_t w = 0;
+	bool prevSlash = false;
+	for (size_t r = 0; inPath[r] != '\0'; ++r) {
+		char c = inPath[r];
+		if (c == '/') {
+			if (prevSlash)
+				continue;
+			prevSlash = true;
+		} else {
+			prevSlash = false;
+		}
+		if (w + 1 >= outSize)
+			return false;
+		outPath[w++] = c;
+	}
+	// Trim trailing '/' unless path is "/".
+	while (w > 1 && outPath[w - 1] == '/')
+		--w;
+	outPath[w] = '\0';
+	return true;
+}
+
+bool normalizedPathEquals(const char *a, const char *b) {
+	if (!a || !b || a[0] == '\0' || b[0] == '\0')
+		return false;
+
+	auto nextNormChar = [](const char *s, size_t &idx) -> char {
+		char c = s[idx];
+		if (c == '\0')
+			return '\0';
+		if (c == '/') {
+			size_t start = idx;
+			while (s[idx] == '/')
+				++idx;
+			// Ignore trailing '/' unless it is the leading root '/'.
+			if (s[idx] == '\0' && start > 0)
+				return '\0';
+			return '/';
+		}
+		++idx;
+		return c;
+	};
+
+	size_t ia = 0;
+	size_t ib = 0;
+	for (;;) {
+		char ca = nextNormChar(a, ia);
+		char cb = nextNormChar(b, ib);
+		if (ca != cb)
+			return false;
+		if (ca == '\0')
+			return true;
+	}
+}
+
+} // namespace t2fixup

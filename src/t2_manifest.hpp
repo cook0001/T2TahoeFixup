@@ -1,0 +1,47 @@
+#ifndef T2_MANIFEST_HPP
+#define T2_MANIFEST_HPP
+
+#include <stddef.h>
+#include <stdint.h>
+
+namespace t2fixup {
+
+constexpr size_t kDroppedIdentityCount = 10;
+constexpr size_t kMaxManifestSize = 16 * 1024 * 1024;
+constexpr size_t kMaxPatchedManifestSize = 32 * 1024 * 1024;
+constexpr size_t kMaxTemplateDicts = 8;
+
+struct DroppedT2Identity {
+	const char *bridgeModel;   // Info -> DeviceClass, e.g. "j174ap"
+	const char *apBoardId;     // ApBoardID (ChipID 0x8012), e.g. "0x0E"
+	const char *apTarget;      // Ap,Target, e.g. "J174MacAP"
+	const char *apTargetType;  // Ap,TargetType, e.g. "j174mac"
+};
+
+extern const DroppedT2Identity kDroppedT2Identities[kDroppedIdentityCount];
+
+using ManifestAllocFn = void *(*)(size_t size);
+using ManifestFreeFn = void (*)(void *ptr, size_t size);
+
+enum class CloneManifestResult : uint8_t {
+	Patched,
+	AlreadyCovered,
+	Failed,
+};
+
+CloneManifestResult cloneBuildManifest(const char *src, size_t srcLen,
+                                       const char *preferredBridgeModel,
+                                       const char *fallbackBridgeModel,
+                                       ManifestAllocFn allocFn,
+                                       ManifestFreeFn freeFn,
+                                       char **outBuf,
+                                       size_t *outLen,
+                                       size_t *outAllocSize,
+                                       size_t *outClonedCount);
+
+bool normalizeVfsPath(const char *inPath, char *outPath, size_t outSize);
+bool normalizedPathEquals(const char *a, const char *b);
+
+} // namespace t2fixup
+
+#endif // T2_MANIFEST_HPP

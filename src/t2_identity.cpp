@@ -133,10 +133,13 @@ sysctl_oid *findChildOid(sysctl_oid_list *list, const char *name) {
 	if (sysctl_oid *match = scanOidList(list, name))
 		return match;
 
-	// XNU chains dynamically registered OIDs under a sentinel node (oid_number == INT32_MIN).
-	sysctl_oid *head = SLIST_FIRST(list);
-	if (head && head->oid_number == INT32_MIN && head->oid_arg1)
-		return scanOidList(static_cast<sysctl_oid_list *>(head->oid_arg1), name);
+	// XNU chains dynamically registered OIDs under sentinel nodes (oid_number == INT32_MIN).
+	for (sysctl_oid *oid = SLIST_FIRST(list); oid != nullptr; oid = SLIST_NEXT(oid, oid_link)) {
+		if (oid->oid_number == INT32_MIN && oid->oid_arg1) {
+			if (sysctl_oid *match = scanOidList(static_cast<sysctl_oid_list *>(oid->oid_arg1), name))
+				return match;
+		}
+	}
 
 	return nullptr;
 }
@@ -387,7 +390,7 @@ bool installSysctlHooks(KernelPatcher &patcher) {
 		orgHwGenericHandler = routeSysctlHandler(patcher, modelHandler, sysctlHwGeneric);
 		if (!orgHwGenericHandler) {
 			SYSLOG("t2fixup", "Failed to hook shared sysctl handler for hw.model/hw.target");
-			return false;
+			return true;
 		}
 		SYSLOG("t2fixup", "Hooked shared sysctl handler for hw.model and hw.target");
 		return true;

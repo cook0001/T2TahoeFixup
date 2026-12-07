@@ -17,8 +17,8 @@ jobs:
       - name: Fetch MacKernelSDK and Lilu SDK
         run: make deps
 
-      - name: Build Release and Debug kext bundles
-        run: make clean && make all
+      - name: Build and test Release and Debug kext bundles
+        run: make clean && make test && make all
 
       - name: Verify built kext bundles
         run: |
@@ -33,8 +33,13 @@ jobs:
             nm "$bin" | grep -q "_kDroppedBoardModels"
           done
 
-          python3 - <<'PY'
-          import plistlib, re, struct, zipfile
+          VERSION="$(awk -F':= *' '/^VERSION[[:space:]]*:=/ {print $2}' Makefile)"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+          python3 - "$VERSION" <<'PY'
+          import plistlib, re, struct, sys, zipfile
+
+          VERSION = sys.argv[1]
 
           BOARD_ID_RE = re.compile(r"^Mac-[0-9A-F]{16}$")
           BRIDGE_RE = re.compile(r"^j\d{3}[a-z]*ap$")
@@ -81,11 +86,11 @@ jobs:
               return out
 
           for cfg in ("Release", "Debug"):
-              with zipfile.ZipFile(f"build/T2TahoeFixup-1.1.0-{cfg}.zip") as zf:
+              with zipfile.ZipFile(f"build/T2TahoeFixup-{VERSION}-{cfg}.zip") as zf:
                   info = plistlib.loads(zf.read("T2TahoeFixup.kext/Contents/Info.plist"))
                   binary = zf.read("T2TahoeFixup.kext/Contents/MacOS/T2TahoeFixup")
               assert info["CFBundleIdentifier"] == "org.t2tahoefixup.T2TahoeFixup"
-              assert info["CFBundleVersion"] == "1.1.0"
+              assert info["CFBundleVersion"] == VERSION
               assert "as.vit9696.Lilu" in info["OSBundleLibraries"]
               ids = read_ptr_array(binary, "_kDroppedBoardIds")
               models = read_ptr_array(binary, "_kDroppedBoardModels")
@@ -101,7 +106,7 @@ jobs:
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: T2TahoeFixup-1.1.0
+          name: T2TahoeFixup-${{ env.VERSION }}
           path: |
             build/T2TahoeFixup-*-Release.zip
             build/T2TahoeFixup-*-Debug.zip

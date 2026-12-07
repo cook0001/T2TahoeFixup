@@ -1,4 +1,4 @@
-VERSION := 1.1.0
+VERSION := 1.1.1
 PRODUCT := T2TahoeFixup
 LILU_VERSION := 1.7.2
 
@@ -48,6 +48,7 @@ CXX_SRCS := \
 	src/t2_config.cpp \
 	src/t2_acm.cpp \
 	src/t2_identity.cpp \
+	src/t2_manifest.cpp \
 	src/t2_vfs.cpp \
 	src/plugin_entry.cpp
 
@@ -101,8 +102,13 @@ endef
 $(eval $(call BUILD_CONFIG,Release,-Os -DNDEBUG))
 $(eval $(call BUILD_CONFIG,Debug,-O0 -g -DDEBUG=1))
 
-.PHONY: all deps clean
+.PHONY: all test deps clean
 all: Release Debug
+
+test:
+	@mkdir -p $(BUILD_DIR)/test
+	$(CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Werror -I$(CURDIR)/src src/t2_manifest.cpp tests/test_manifest.cpp -o $(BUILD_DIR)/test/test_manifest
+	$(BUILD_DIR)/test/test_manifest
 
 deps:
 	@if [ ! -d "$(MACKERNELSDK)" ]; then \

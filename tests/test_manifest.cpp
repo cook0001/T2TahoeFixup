@@ -1,0 +1,318 @@
+#include "t2_manifest.hpp"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+namespace {
+
+void *hostAlloc(size_t size) {
+	return malloc(size);
+}
+
+void hostFree(void *ptr, size_t) {
+	free(ptr);
+}
+
+bool containsStr(const char *haystack, const char *needle) {
+	return haystack && needle && strstr(haystack, needle) != nullptr;
+}
+
+void testNormalizeVfsPath() {
+	char out[128] {};
+	assert(t2fixup::normalizeVfsPath("/System/Volumes/Data//private/tmp///source//boot/BuildManifest.plist", out, sizeof(out)));
+	assert(strcmp(out, "/System/Volumes/Data/private/tmp/source/boot/BuildManifest.plist") == 0);
+
+	assert(t2fixup::normalizeVfsPath("/", out, sizeof(out)));
+	assert(strcmp(out, "/") == 0);
+
+	assert(t2fixup::normalizeVfsPath("///", out, sizeof(out)));
+	assert(strcmp(out, "/") == 0);
+
+	assert(t2fixup::normalizeVfsPath("/tmp/a/", out, sizeof(out)));
+	assert(strcmp(out, "/tmp/a") == 0);
+
+	char tiny[4] {};
+	assert(!t2fixup::normalizeVfsPath("/tmp/longpath", tiny, sizeof(tiny)));
+	assert(!t2fixup::normalizeVfsPath("", out, sizeof(out)));
+	assert(!t2fixup::normalizeVfsPath(nullptr, out, sizeof(out)));
+
+	assert(t2fixup::normalizedPathEquals("/a//b///c/", "/a/b/c"));
+	assert(t2fixup::normalizedPathEquals("///", "/"));
+	assert(t2fixup::normalizedPathEquals("/tmp/BuildManifest.plist", "/tmp//BuildManifest.plist/"));
+	assert(!t2fixup::normalizedPathEquals("/a/b", "/a/c"));
+	assert(!t2fixup::normalizedPathEquals("/a/b", "/a/b/c"));
+	assert(!t2fixup::normalizedPathEquals("", "/"));
+	assert(!t2fixup::normalizedPathEquals(nullptr, "/"));
+}
+
+void testDroppedTableIntegrity() {
+	// Verify all 10 dropped ApBoardIDs are unique and disjoint from native Tahoe T2 ApBoardIDs.
+	constexpr uint64_t kNativeTahoeApBoardIds[] = { 0x0F, 0x1E, 0x22, 0x23, 0x38, 0x3A, 0x3E, 0xF0 };
+	uint64_t seen[t2fixup::kDroppedIdentityCount] {};
+
+	for (size_t i = 0; i < t2fixup::kDroppedIdentityCount; ++i) {
+		const auto &id = t2fixup::kDroppedT2Identities[i];
+		assert(id.bridgeModel && id.bridgeModel[0] != '\0');
+		assert(id.apBoardId && strncmp(id.apBoardId, "0x", 2) == 0);
+		assert(id.apTarget && id.apTarget[0] != '\0');
+		assert(id.apTargetType && id.apTargetType[0] != '\0');
+
+		char *endPtr = nullptr;
+		unsigned long val = strtoul(id.apBoardId, &endPtr, 16);
+		assert(endPtr && *endPtr == '\0' && val > 0 && val <= 0xFF);
+		seen[i] = static_cast<uint64_t>(val);
+
+		for (size_t j = 0; j < i; ++j)
+			assert(seen[j] != seen[i]);
+		for (uint64_t nativeId : kNativeTahoeApBoardIds)
+			assert(seen[i] != nativeId);
+	}
+}
+
+void testMultiVariantAndApBoardIdCloning() {
+	// Includes an Apple Silicon dict using ApBoardID=0x0E (ChipID 0x8103) to verify
+	// non-T2 identities do not falsely satisfy Macmini8,1 (ChipID 0x8012, BoardID 0x0E).
+	const char *xml =
+		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+		"<plist version=\"1.0\">\n"
+		"<dict>\n"
+		"\t<key>BuildIdentities</key>\n"
+		"\t<array>\n"
+		"\t\t<dict>\n"
+		"\t\t\t<key>ApBoardID</key>\n"
+		"\t\t\t<string>0x0E</string>\n"
+		"\t\t\t<key>ApChipID</key>\n"
+		"\t\t\t<string>0x8103</string>\n"
+		"\t\t\t<key>Info</key>\n"
+		"\t\t\t<dict>\n"
+		"\t\t\t\t<key>DeviceClass</key>\n"
+		"\t\t\t\t<string>j293ap</string>\n"
+		"\t\t\t\t<key>Variant</key>\n"
+		"\t\t\t\t<string>CustomerInstall</string>\n"
+		"\t\t\t</dict>\n"
+		"\t\t</dict>\n"
+		"\t\t<dict>\n"
+		"\t\t\t<key>Ap,Target</key>\n"
+		"\t\t\t<string>J214kMacAP</string>\n"
+		"\t\t\t<key>Ap,TargetType</key>\n"
+		"\t\t\t<string>j214kmac</string>\n"
+		"\t\t\t<key>ApBoardID</key>\n"
+		"\t\t\t<string>0x3E</string>\n"
+		"\t\t\t<key>ApChipID</key>\n"
+		"\t\t\t<string>0x8012</string>\n"
+		"\t\t\t<key>Info</key>\n"
+		"\t\t\t<dict>\n"
+		"\t\t\t\t<key>DeviceClass</key>\n"
+		"\t\t\t\t<string>j214kap</string>\n"
+		"\t\t\t\t<key>Variant</key>\n"
+		"\t\t\t\t<string>CustomerInstall</string>\n"
+		"\t\t\t</dict>\n"
+		"\t\t</dict>\n"
+		"\t\t<dict>\n"
+		"\t\t\t<key>Ap,Target</key>\n"
+		"\t\t\t<string>J214kMacAP</string>\n"
+		"\t\t\t<key>Ap,TargetType</key>\n"
+		"\t\t\t<string>j214kmac</string>\n"
+		"\t\t\t<key>ApBoardID</key>\n"
+		"\t\t\t<string>0x3E</string>\n"
+		"\t\t\t<key>ApChipID</key>\n"
+		"\t\t\t<string>0x8012</string>\n"
+		"\t\t\t<key>Info</key>\n"
+		"\t\t\t<dict>\n"
+		"\t\t\t\t<key>DeviceClass</key>\n"
+		"\t\t\t\t<string>j214kap</string>\n"
+		"\t\t\t\t<key>Variant</key>\n"
+		"\t\t\t\t<string>RecoveryBoot</string>\n"
+		"\t\t\t</dict>\n"
+		"\t\t</dict>\n"
+		"\t</array>\n"
+		"</dict>\n"
+		"</plist>\n";
+
+	char *outBuf = nullptr;
+	size_t outLen = 0;
+	size_t outAlloc = 0;
+	size_t clonedCount = 0;
+
+	auto res = t2fixup::cloneBuildManifest(xml, strlen(xml), "j214kap", "j214kap",
+	                                       hostAlloc, hostFree,
+	                                       &outBuf, &outLen, &outAlloc, &clonedCount);
+	assert(res == t2fixup::CloneManifestResult::Patched);
+	assert(outBuf != nullptr);
+	assert(outLen == strlen(outBuf));
+	assert(clonedCount == 20); // 2 variants x 10 dropped models
+
+	// Verify all 10 dropped models' ApBoardID, DeviceClass, Ap,Target, Ap,TargetType appear.
+	for (size_t i = 0; i < t2fixup::kDroppedIdentityCount; ++i) {
+		const auto &id = t2fixup::kDroppedT2Identities[i];
+		char tag[64] {};
+		snprintf(tag, sizeof(tag), "<string>%s</string>", id.bridgeModel);
+		assert(containsStr(outBuf, tag));
+		snprintf(tag, sizeof(tag), "<string>%s</string>", id.apBoardId);
+		assert(containsStr(outBuf, tag));
+		snprintf(tag, sizeof(tag), "<string>%s</string>", id.apTarget);
+		assert(containsStr(outBuf, tag));
+		snprintf(tag, sizeof(tag), "<string>%s</string>", id.apTargetType);
+		assert(containsStr(outBuf, tag));
+	}
+
+	// Idempotency: re-running on the patched output must report AlreadyCovered.
+	char *outBuf2 = nullptr;
+	size_t outLen2 = 0;
+	size_t outAlloc2 = 0;
+	size_t clonedCount2 = 0;
+	auto res2 = t2fixup::cloneBuildManifest(outBuf, outLen, "j214kap", "j214kap",
+	                                        hostAlloc, hostFree,
+	                                        &outBuf2, &outLen2, &outAlloc2, &clonedCount2);
+	assert(res2 == t2fixup::CloneManifestResult::AlreadyCovered);
+	assert(outBuf2 == nullptr);
+	assert(clonedCount2 == 0);
+
+	hostFree(outBuf, outAlloc);
+}
+
+void testRecoverFrom1026MangledManifest() {
+	// Simulates a manifest previously mangled by 1.0.26: j680ap and j174ap dicts exist,
+	// but still have j214kap's ApBoardID=0x3E.
+	const char *xml =
+		"<plist><dict><key>BuildIdentities</key><array>\n"
+		"<dict><key>ApBoardID</key><string>0x3E</string><key>ApChipID</key><string>0x8012</string>"
+		"<key>Info</key><dict><key>DeviceClass</key><string>j214kap</string><key>Variant</key><string>CustomerInstall</string></dict></dict>\n"
+		"<dict><key>ApBoardID</key><string>0x3E</string><key>ApChipID</key><string>0x8012</string>"
+		"<key>Info</key><dict><key>DeviceClass</key><string>j680ap</string><key>Variant</key><string>CustomerInstall</string></dict></dict>\n"
+		"<dict><key>ApBoardID</key><string>0x3E</string><key>ApChipID</key><string>0x8012</string>"
+		"<key>Info</key><dict><key>DeviceClass</key><string>j174ap</string><key>Variant</key><string>CustomerInstall</string></dict></dict>\n"
+		"</array></dict></plist>\n";
+
+	char *outBuf = nullptr;
+	size_t outLen = 0;
+	size_t outAlloc = 0;
+	size_t clonedCount = 0;
+	auto res = t2fixup::cloneBuildManifest(xml, strlen(xml), "j214kap", "j214kap",
+	                                       hostAlloc, hostFree,
+	                                       &outBuf, &outLen, &outAlloc, &clonedCount);
+	assert(res == t2fixup::CloneManifestResult::Patched);
+	assert(clonedCount == 10);
+	assert(containsStr(outBuf, "<string>0x0E</string>"));
+	assert(containsStr(outBuf, "<string>0x0B</string>"));
+	hostFree(outBuf, outAlloc);
+}
+
+void testPreferredOverrideAndFallback() {
+	const char *xml =
+		"<plist><dict><key>BuildIdentities</key><array>\n"
+		"<dict><key>Ap,Target</key><string>J160MacAP</string><key>Ap,TargetType</key><string>j160mac</string>"
+		"<key>ApBoardID</key><string>0x0F</string><key>ApChipID</key><string>0x8012</string>"
+		"<key>Info</key><dict><key>DeviceClass</key><string>j160ap</string><key>Variant</key><string>CustomerInstall</string></dict></dict>\n"
+		"</array></dict></plist>\n";
+
+	char *outBuf = nullptr;
+	size_t outLen = 0;
+	size_t outAlloc = 0;
+	size_t clonedCount = 0;
+
+	// Fallback when preferred is missing
+	auto res = t2fixup::cloneBuildManifest(xml, strlen(xml), "j999ap", "j160ap",
+	                                       hostAlloc, hostFree,
+	                                       &outBuf, &outLen, &outAlloc, &clonedCount);
+	assert(res == t2fixup::CloneManifestResult::Patched);
+	assert(clonedCount == 10);
+	assert(containsStr(outBuf, "<key>ApBoardID</key><string>0x0E</string>"));
+	assert(containsStr(outBuf, "<key>Ap,Target</key><string>J174MacAP</string>"));
+	hostFree(outBuf, outAlloc);
+}
+
+void testMalformedInputs() {
+	char *outBuf = nullptr;
+	size_t outLen = 0;
+	size_t outAlloc = 0;
+	size_t clonedCount = 0;
+
+	assert(t2fixup::cloneBuildManifest(nullptr, 0, "j214kap", "j214kap", hostAlloc, hostFree,
+	                                   &outBuf, &outLen, &outAlloc, &clonedCount) == t2fixup::CloneManifestResult::Failed);
+
+	const char *noIds = "<plist><dict><key>Other</key><array></array></dict></plist>";
+	assert(t2fixup::cloneBuildManifest(noIds, strlen(noIds), "j214kap", "j214kap", hostAlloc, hostFree,
+	                                   &outBuf, &outLen, &outAlloc, &clonedCount) == t2fixup::CloneManifestResult::Failed);
+
+	const char *unclosed = "<plist><dict><key>BuildIdentities</key><array><dict>";
+	assert(t2fixup::cloneBuildManifest(unclosed, strlen(unclosed), "j214kap", "j214kap", hostAlloc, hostFree,
+	                                   &outBuf, &outLen, &outAlloc, &clonedCount) == t2fixup::CloneManifestResult::Failed);
+}
+
+void testFileRoundTrip(const char *inPath, const char *outPath, bool expectAlreadyCovered) {
+	FILE *f = fopen(inPath, "rb");
+	assert(f != nullptr);
+	assert(fseek(f, 0, SEEK_END) == 0);
+	long sz = ftell(f);
+	assert(sz > 0);
+	assert(fseek(f, 0, SEEK_SET) == 0);
+
+	char *src = static_cast<char *>(malloc(static_cast<size_t>(sz) + 1));
+	assert(src != nullptr);
+	assert(fread(src, 1, static_cast<size_t>(sz), f) == static_cast<size_t>(sz));
+	fclose(f);
+	src[sz] = '\0';
+
+	char *outBuf = nullptr;
+	size_t outLen = 0;
+	size_t outAlloc = 0;
+	size_t clonedCount = 0;
+	auto res = t2fixup::cloneBuildManifest(src, static_cast<size_t>(sz), "j214kap", "j214kap",
+	                                       hostAlloc, hostFree,
+	                                       &outBuf, &outLen, &outAlloc, &clonedCount);
+	free(src);
+
+	if (expectAlreadyCovered) {
+		assert(res == t2fixup::CloneManifestResult::AlreadyCovered);
+		assert(outBuf == nullptr);
+		printf("  [OK] %s -> AlreadyCovered (%ld bytes)\n", inPath, sz);
+		return;
+	}
+
+	assert(res == t2fixup::CloneManifestResult::Patched);
+	assert(outBuf != nullptr);
+	assert(clonedCount == 30); // 3 variants x 10 dropped T2 models
+
+	// Re-run on patched output to verify idempotency on real manifest.
+	char *outBuf2 = nullptr;
+	size_t outLen2 = 0;
+	size_t outAlloc2 = 0;
+	size_t clonedCount2 = 0;
+	auto res2 = t2fixup::cloneBuildManifest(outBuf, outLen, "j214kap", "j214kap",
+	                                        hostAlloc, hostFree,
+	                                        &outBuf2, &outLen2, &outAlloc2, &clonedCount2);
+	assert(res2 == t2fixup::CloneManifestResult::AlreadyCovered);
+	assert(outBuf2 == nullptr);
+
+	if (outPath) {
+		FILE *of = fopen(outPath, "wb");
+		assert(of != nullptr);
+		assert(fwrite(outBuf, 1, outLen, of) == outLen);
+		fclose(of);
+	}
+
+	printf("  [OK] %s -> Patched (%ld -> %zu bytes, cloned=%zu)\n", inPath, sz, outLen, clonedCount);
+	hostFree(outBuf, outAlloc);
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+	testNormalizeVfsPath();
+	testDroppedTableIntegrity();
+	testMultiVariantAndApBoardIdCloning();
+	testRecoverFrom1026MangledManifest();
+	testPreferredOverrideAndFallback();
+	testMalformedInputs();
+	printf("All synthetic manifest tests passed.\n");
+
+	if (argc >= 3 && strcmp(argv[1], "--patch-file") == 0) {
+		testFileRoundTrip(argv[2], (argc >= 4) ? argv[3] : nullptr, false);
+	} else if (argc >= 3 && strcmp(argv[1], "--expect-covered") == 0) {
+		testFileRoundTrip(argv[2], nullptr, true);
+	}
+	return 0;
+}

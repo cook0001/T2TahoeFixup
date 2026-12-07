@@ -88,6 +88,7 @@ constexpr const char *kInstallerTargets[] = {
 	"OSUpdateAssistant",
 	"osupdateassistd",
 	"osupdateassist",
+	"macOS Update Assistant",
 	"macOS-Updateassistent",
 	"macOS-Updateass",
 	"mobileassetd",
