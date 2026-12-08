@@ -586,6 +586,119 @@ bool normalizedPathEquals(const char *a, const char *b) {
 	}
 }
 
+bool joinRelativeVfsPath(const char *baseDir, const char *relPath, char *outPath, size_t outSize) {
+	if (!baseDir || !relPath || !outPath || outSize < 2 ||
+	    baseDir[0] != '/' || relPath[0] == '\0' || relPath[0] == '/') {
+		return false;
+	}
+
+	if (!normalizeVfsPath(baseDir, outPath, outSize))
+		return false;
+
+	size_t w = strlen(outPath);
+	if (w > 1) {
+		if (w + 1 >= outSize)
+			return false;
+		outPath[w++] = '/';
+	}
+
+	bool prevSlash = true;
+	for (size_t r = 0; relPath[r] != '\0'; ++r) {
+		char c = relPath[r];
+		if (c == '/') {
+			if (prevSlash)
+				continue;
+			prevSlash = true;
+		} else {
+			prevSlash = false;
+		}
+		if (w + 1 >= outSize)
+			return false;
+		outPath[w++] = c;
+	}
+	while (w > 1 && outPath[w - 1] == '/')
+		--w;
+	outPath[w] = '\0';
+	return true;
+}
+
+// Shadow directories ordered by compatibility with MobileSoftwareUpdate's sandbox
+// (framework.sb explicitly allows /private/var/MobileSoftwareUpdate/), Stage 2
+// RecoveryOS (/Volumes/Update), and general tmpfs fallback (/private/tmp).
+const char *const kShadowManifestDirs[kShadowDirCount] = {
+	"/private/var/MobileSoftwareUpdate",
+	"/Volumes/Update",
+	"/private/tmp",
+};
+
+bool isShadowManifestPath(const char *path) {
+	if (!path || path[0] == '\0')
+		return false;
+
+	static constexpr const char *kShadowPrefixes[] = {
+		"/private/var/MobileSoftwareUpdate/BuildManifest_T2",
+		"/var/MobileSoftwareUpdate/BuildManifest_T2",
+		"/Volumes/Update/BuildManifest_T2",
+		"/private/tmp/BuildManifest_T2",
+		"/tmp/BuildManifest_T2",
+	};
+
+	char norm[128] {};
+	const char *check = path;
+	if (normalizeVfsPath(path, norm, sizeof(norm)))
+		check = norm;
+
+	for (const char *prefix : kShadowPrefixes) {
+		size_t plen = strlen(prefix);
+		if (strncmp(check, prefix, plen) == 0)
+			return true;
+	}
+	return false;
+}
+
+bool formatShadowManifestPath(const char *dir, size_t slotIdx, char *outPath, size_t outSize) {
+	if (!dir || !outPath || outSize < 2 || dir[0] != '/')
+		return false;
+
+	if (!normalizeVfsPath(dir, outPath, outSize))
+		return false;
+
+	size_t w = strlen(outPath);
+	auto appendStr = [&](const char *s) -> bool {
+		size_t n = strlen(s);
+		if (w + n + 1 > outSize)
+			return false;
+		memcpy(outPath + w, s, n);
+		w += n;
+		outPath[w] = '\0';
+		return true;
+	};
+
+	if (w > 1 && !appendStr("/"))
+		return false;
+	if (!appendStr("BuildManifest_T2"))
+		return false;
+
+	if (slotIdx > 0) {
+		if (!appendStr("_"))
+			return false;
+		char digits[24] {};
+		size_t dlen = 0;
+		size_t v = slotIdx;
+		while (v > 0 && dlen < sizeof(digits)) {
+			digits[dlen++] = static_cast<char>('0' + (v % 10));
+			v /= 10;
+		}
+		if (w + dlen + 1 > outSize)
+			return false;
+		for (size_t i = 0; i < dlen; ++i)
+			outPath[w++] = digits[dlen - 1 - i];
+		outPath[w] = '\0';
+	}
+
+	return appendStr(".plist");
+}
+
 namespace {
 
 struct TargetApBoardEntry {

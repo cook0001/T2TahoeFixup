@@ -47,6 +47,57 @@ void testNormalizeVfsPath() {
 	assert(!t2fixup::normalizedPathEquals(nullptr, "/"));
 }
 
+void testRelativeAndShadowPaths() {
+	char out[128] {};
+	assert(t2fixup::joinRelativeVfsPath("/Volumes/Update/softwareupdate.304/source//boot/", "BuildManifest.plist", out, sizeof(out)));
+	assert(strcmp(out, "/Volumes/Update/softwareupdate.304/source/boot/BuildManifest.plist") == 0);
+
+	assert(t2fixup::joinRelativeVfsPath("/", "boot//BuildManifest.plist", out, sizeof(out)));
+	assert(strcmp(out, "/boot/BuildManifest.plist") == 0);
+
+	assert(t2fixup::joinRelativeVfsPath("/Volumes/Update", "source//boot/BuildManifest.plist/", out, sizeof(out)));
+	assert(strcmp(out, "/Volumes/Update/source/boot/BuildManifest.plist") == 0);
+
+	assert(!t2fixup::joinRelativeVfsPath("relative/base", "BuildManifest.plist", out, sizeof(out)));
+	assert(!t2fixup::joinRelativeVfsPath("/Volumes/Update", "/absolute/BuildManifest.plist", out, sizeof(out)));
+	assert(!t2fixup::joinRelativeVfsPath("/Volumes/Update", "", out, sizeof(out)));
+	assert(!t2fixup::joinRelativeVfsPath(nullptr, "BuildManifest.plist", out, sizeof(out)));
+
+	char tiny[16] {};
+	assert(!t2fixup::joinRelativeVfsPath("/Volumes/Update", "BuildManifest.plist", tiny, sizeof(tiny)));
+
+	assert(t2fixup::formatShadowManifestPath("/private/var/MobileSoftwareUpdate", 0, out, sizeof(out)));
+	assert(strcmp(out, "/private/var/MobileSoftwareUpdate/BuildManifest_T2.plist") == 0);
+	assert(t2fixup::isShadowManifestPath(out));
+
+	assert(t2fixup::formatShadowManifestPath("/Volumes/Update/", 3, out, sizeof(out)));
+	assert(strcmp(out, "/Volumes/Update/BuildManifest_T2_3.plist") == 0);
+	assert(t2fixup::isShadowManifestPath(out));
+
+	assert(t2fixup::formatShadowManifestPath("/private/tmp", 12, out, sizeof(out)));
+	assert(strcmp(out, "/private/tmp/BuildManifest_T2_12.plist") == 0);
+	assert(t2fixup::isShadowManifestPath(out));
+
+	assert(t2fixup::isShadowManifestPath("//private/var/MobileSoftwareUpdate//BuildManifest_T2.plist"));
+	assert(t2fixup::isShadowManifestPath("/var/MobileSoftwareUpdate/BuildManifest_T2_1.plist"));
+	assert(t2fixup::isShadowManifestPath("/tmp/BuildManifest_T2.plist"));
+	assert(!t2fixup::isShadowManifestPath("/Volumes/Update/softwareupdate.304/source/boot/BuildManifest.plist"));
+	assert(!t2fixup::isShadowManifestPath(""));
+	assert(!t2fixup::isShadowManifestPath(nullptr));
+
+	assert(!t2fixup::formatShadowManifestPath("relative", 0, out, sizeof(out)));
+	assert(!t2fixup::formatShadowManifestPath("/private/tmp", 0, tiny, sizeof(tiny)));
+
+	// Verify every configured shadow directory formats cleanly and matches isShadowManifestPath.
+	constexpr size_t kTestSlots[] = { 0, 7 };
+	for (size_t d = 0; d < t2fixup::kShadowDirCount; ++d) {
+		for (size_t slot : kTestSlots) {
+			assert(t2fixup::formatShadowManifestPath(t2fixup::kShadowManifestDirs[d], slot, out, sizeof(out)));
+			assert(t2fixup::isShadowManifestPath(out));
+		}
+	}
+}
+
 void testDroppedTableIntegrity() {
 	// Verify all 10 dropped ApBoardIDs are unique and disjoint from native Tahoe T2 ApBoardIDs.
 	constexpr uint64_t kNativeTahoeApBoardIds[] = { 0x0F, 0x1E, 0x22, 0x23, 0x38, 0x3A, 0x3E, 0xF0 };
@@ -360,6 +411,7 @@ void testFileRoundTrip(const char *inPath, const char *outPath, bool expectAlrea
 
 int main(int argc, char **argv) {
 	testNormalizeVfsPath();
+	testRelativeAndShadowPaths();
 	testDroppedTableIntegrity();
 	testMultiVariantAndApBoardIdCloning();
 	testRecoverFrom1026MangledManifest();

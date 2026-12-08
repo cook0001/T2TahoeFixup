@@ -7,9 +7,11 @@
 #include <libkern/libkern.h>
 #include <sys/errno.h>
 #include <sys/fcntl.h>
+#include <sys/mount.h>
 #include <sys/proc.h>
 #include <sys/uio.h>
 #include <sys/vnode.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -19,20 +21,34 @@ static_assert(kDroppedIdentityCount == kDroppedBoardCount, "Dropped T2 table siz
 
 namespace {
 
-constexpr const char *kShadowManifestPrefix = "/private/tmp/BuildManifest_T2";
-constexpr size_t kShadowSlotCount = 4;
+constexpr size_t kShadowSlotCount = 8;
+constexpr size_t kShadowPathMax = 128;
 constexpr size_t kPatchedCacheCount = 8;
 constexpr size_t kVfsPathMax = 1024;
+constexpr uint32_t kNameiUsedvp = 0x00400000U;
 
-// Prefix layout of XNU struct nameidata (ni_dirp at +0x00, ni_segflg at +0x08).
+// Verified against macOS 26.7.3 (XNU 25.6.0) _namei and _vnode_lookupat:
+//   +0x000: ni_dirp, +0x008: ni_segflg, +0x028: ni_vp,
+//   +0x030: ni_dvp (start directory when USEDVP is set),
+//   +0x154: ni_cnd.cn_flags (USEDVP = 0x00400000).
 struct T2NameiData {
 	user_addr_t ni_dirp;
 	enum uio_seg ni_segflg;
+	uint8_t pad0_[0x28 - (sizeof(user_addr_t) + sizeof(enum uio_seg))];
+	vnode_t ni_vp;
+	vnode_t ni_dvp;
+	uint8_t pad1_[0x154 - (0x30 + sizeof(vnode_t))];
+	uint32_t cn_flags;
 };
+static_assert(offsetof(T2NameiData, ni_dirp) == 0x00, "T2NameiData::ni_dirp offset mismatch");
+static_assert(offsetof(T2NameiData, ni_segflg) == 0x08, "T2NameiData::ni_segflg offset mismatch");
+static_assert(offsetof(T2NameiData, ni_vp) == 0x28, "T2NameiData::ni_vp offset mismatch");
+static_assert(offsetof(T2NameiData, ni_dvp) == 0x30, "T2NameiData::ni_dvp offset mismatch");
+static_assert(offsetof(T2NameiData, cn_flags) == 0x154, "T2NameiData::cn_flags offset mismatch");
 
 struct ShadowSlot {
 	char sourcePath[kVfsPathMax];
-	char shadowPath[64];
+	char shadowPath[kShadowPathMax];
 	bool ready;
 };
 
@@ -43,12 +59,16 @@ struct PatchedCacheEntry {
 	bool valid;
 };
 
+using t_vfsContextKernel = vfs_context_t (*)(void);
 using t_vnodeLookup = int (*)(const char *path, int flags, vnode_t *vpp, vfs_context_t ctx);
+using t_vnodeLookupAt = int (*)(const char *path, int flags, vnode_t *vpp, vfs_context_t ctx, vnode_t startdvp);
 using t_namei = int (*)(void *ndp);
 using t_csValidatePage = void (*)(vnode_t vp, void *pager, uint64_t page_offset, const void *data,
                                   int *cs_validated, int *cs_tainted, int *cs_nx);
 
+t_vfsContextKernel fnVfsContextKernel = nullptr;
 t_vnodeLookup orgVnodeLookup = nullptr;
+t_vnodeLookupAt orgVnodeLookupAt = nullptr;
 t_namei orgNamei = nullptr;
 t_csValidatePage orgCsValidatePage = nullptr;
 
@@ -58,6 +78,14 @@ size_t sPatchedCacheNext = 0;
 IOLock *sManifestLock = nullptr;
 thread_t sManifestBuilderThread = nullptr;
 
+vfs_context_t getKernelVfsContext(vfs_context_t fallback) {
+	if (fnVfsContextKernel) {
+		if (vfs_context_t kctx = fnVfsContextKernel())
+			return kctx;
+	}
+	return fallback ? fallback : vfs_context_current();
+}
+
 void *kernelManifestAlloc(size_t size) {
 	return IOMalloc(size);
 }
@@ -65,10 +93,6 @@ void *kernelManifestAlloc(size_t size) {
 void kernelManifestFree(void *ptr, size_t size) {
 	if (ptr)
 		IOFree(ptr, size);
-}
-
-bool isShadowManifestPath(const char *path) {
-	return path && strncmp(path, kShadowManifestPrefix, strlen(kShadowManifestPrefix)) == 0;
 }
 
 const char *findShadowPathForSource(const char *sourcePath) {
@@ -289,30 +313,42 @@ __attribute__((noinline)) bool autoPatchBuildManifest(vnode_t vp, vfs_context_t 
 	VATTR_INIT(&va);
 	VATTR_WANTED(&va, va_data_size);
 	VATTR_WANTED(&va, va_modify_time);
-	if (vnode_getattr(vp, &va, ctx) != 0 || !VATTR_IS_SUPPORTED(&va, va_data_size))
+	int attrErr = vnode_getattr(vp, &va, ctx);
+	if (attrErr != 0 || !VATTR_IS_SUPPORTED(&va, va_data_size)) {
+		SYSLOG("t2fixup", "autoPatchBuildManifest: vnode_getattr failed for %s (err=%d)",
+		       canonicalPath, attrErr);
 		return false;
+	}
 
 	uint64_t fileSize64 = va.va_data_size;
 	int64_t mtimeSec = VATTR_IS_SUPPORTED(&va, va_modify_time) ? static_cast<int64_t>(va.va_modify_time.tv_sec) : 0;
 	if (VATTR_IS_SUPPORTED(&va, va_modify_time) && isCachedPatched(canonicalPath, fileSize64, mtimeSec))
 		return true;
 
-	if (fileSize64 == 0 || fileSize64 > kMaxManifestSize) {
-		SYSLOG_COND(state.isDebug, "t2fixup", "autoPatchBuildManifest: skipping %s (size=%llu, limit=%zu)",
-		            canonicalPath, static_cast<unsigned long long>(fileSize64), kMaxManifestSize);
+	if (fileSize64 == 0) {
+		SYSLOG_COND(state.isDebug, "t2fixup", "autoPatchBuildManifest: skipping empty %s", canonicalPath);
+		return false;
+	}
+	if (fileSize64 > kMaxManifestSize) {
+		SYSLOG("t2fixup", "autoPatchBuildManifest: skipping oversized %s (size=%llu, limit=%zu)",
+		       canonicalPath, static_cast<unsigned long long>(fileSize64), kMaxManifestSize);
 		return false;
 	}
 
 	size_t fileSize = static_cast<size_t>(fileSize64);
 	size_t srcAlloc = fileSize + 1;
 	char *srcBuf = static_cast<char *>(IOMalloc(srcAlloc));
-	if (!srcBuf)
+	if (!srcBuf) {
+		SYSLOG("t2fixup", "autoPatchBuildManifest: IOMalloc(%zu) failed for %s", srcAlloc, canonicalPath);
 		return false;
+	}
 
 	int aresid = 0;
 	int err = vn_rdwr(UIO_READ, vp, srcBuf, static_cast<int>(fileSize), 0, UIO_SYSSPACE,
 	                  0, vfs_context_ucred(ctx), &aresid, vfs_context_proc(ctx));
 	if (err != 0 || aresid != 0) {
+		SYSLOG("t2fixup", "autoPatchBuildManifest: vn_rdwr(READ) failed for %s (err=%d, resid=%d)",
+		       canonicalPath, err, aresid);
 		IOFree(srcBuf, srcAlloc);
 		return false;
 	}
@@ -331,10 +367,15 @@ __attribute__((noinline)) bool autoPatchBuildManifest(vnode_t vp, vfs_context_t 
 	if (cloneRes == CloneManifestResult::AlreadyCovered) {
 		if (VATTR_IS_SUPPORTED(&va, va_modify_time))
 			recordCachedPatched(canonicalPath, fileSize64, mtimeSec);
+		SYSLOG_COND(state.isDebug, "t2fixup", "autoPatchBuildManifest: %s already covers all dropped T2 models",
+		            canonicalPath);
 		return true;
 	}
-	if (cloneRes != CloneManifestResult::Patched || !patchedBuf)
+	if (cloneRes != CloneManifestResult::Patched || !patchedBuf) {
+		SYSLOG("t2fixup", "autoPatchBuildManifest: cloneBuildManifest failed for %s (size=%zu, bridge=%s)",
+		       canonicalPath, fileSize, state.activeBridgeModel);
 		return false;
+	}
 
 	int writeErr = EROFS;
 	if (allowInPlace && patchedLen <= INT32_MAX) {
@@ -357,6 +398,8 @@ __attribute__((noinline)) bool autoPatchBuildManifest(vnode_t vp, vfs_context_t 
 			IOFree(patchedBuf, patchedAlloc);
 			return true;
 		}
+		SYSLOG("t2fixup", "autoPatchBuildManifest: in-place write failed for %s (err=%d, resid=%d)",
+		       canonicalPath, writeErr, wresid);
 	}
 
 	size_t slotIdx = kShadowSlotCount;
@@ -374,35 +417,43 @@ __attribute__((noinline)) bool autoPatchBuildManifest(vnode_t vp, vfs_context_t 
 	}
 
 	ShadowSlot &slot = sShadowSlots[slotIdx];
-	if (slotIdx == 0)
-		strlcpy(slot.shadowPath, "/private/tmp/BuildManifest_T2.plist", sizeof(slot.shadowPath));
-	else
-		snprintf(slot.shadowPath, sizeof(slot.shadowPath), "/private/tmp/BuildManifest_T2_%zu.plist", slotIdx);
+	SYSLOG("t2fixup", "autoPatchBuildManifest: in-place write skipped/failed (%d) for %s; deploying shadow slot %zu",
+	       writeErr, canonicalPath, slotIdx);
 
-	SYSLOG("t2fixup", "autoPatchBuildManifest: in-place write skipped/failed (%d), deploying shadow manifest %s",
-	       writeErr, slot.shadowPath);
+	char candidatePath[kShadowPathMax] {};
+	bool deployed = false;
+	for (size_t d = 0; d < kShadowDirCount; ++d) {
+		if (!formatShadowManifestPath(kShadowManifestDirs[d], slotIdx, candidatePath, sizeof(candidatePath)))
+			continue;
 
-	vnode_t shadowVp = nullptr;
-	int openErr = vnode_open(slot.shadowPath, O_CREAT | O_TRUNC | FWRITE, 0644, 0, &shadowVp, ctx);
-	if (openErr != 0 || !shadowVp) {
-		SYSLOG("t2fixup", "autoPatchBuildManifest: shadow vnode_open failed (%d)", openErr);
-		IOFree(patchedBuf, patchedAlloc);
-		return false;
+		vnode_t shadowVp = nullptr;
+		int openErr = vnode_open(candidatePath, O_CREAT | O_TRUNC | FWRITE, 0644, 0, &shadowVp, ctx);
+		if (openErr != 0 || !shadowVp) {
+			SYSLOG("t2fixup", "autoPatchBuildManifest: shadow vnode_open(%s) failed (%d)",
+			       candidatePath, openErr);
+			continue;
+		}
+
+		int shadowResid = 0;
+		int shadowWriteErr = (patchedLen <= INT32_MAX)
+		                         ? vn_rdwr(UIO_WRITE, shadowVp, patchedBuf, static_cast<int>(patchedLen), 0,
+		                                   UIO_SYSSPACE, 0, vfs_context_ucred(ctx), &shadowResid, vfs_context_proc(ctx))
+		                         : EOVERFLOW;
+		vnode_close(shadowVp, FWRITE, ctx);
+
+		if (shadowWriteErr == 0 && shadowResid == 0) {
+			deployed = true;
+			break;
+		}
+		SYSLOG("t2fixup", "autoPatchBuildManifest: shadow write(%s) failed (err=%d, resid=%d)",
+		       candidatePath, shadowWriteErr, shadowResid);
 	}
 
-	int shadowResid = 0;
-	int shadowWriteErr = (patchedLen <= INT32_MAX)
-	                         ? vn_rdwr(UIO_WRITE, shadowVp, patchedBuf, static_cast<int>(patchedLen), 0,
-	                                   UIO_SYSSPACE, 0, vfs_context_ucred(ctx), &shadowResid, vfs_context_proc(ctx))
-	                         : EOVERFLOW;
-	vnode_close(shadowVp, FWRITE, ctx);
 	IOFree(patchedBuf, patchedAlloc);
-
-	if (shadowWriteErr != 0 || shadowResid != 0) {
-		SYSLOG("t2fixup", "autoPatchBuildManifest: shadow write failed (%d)", shadowWriteErr);
+	if (!deployed)
 		return false;
-	}
 
+	strlcpy(slot.shadowPath, candidatePath, sizeof(slot.shadowPath));
 	strlcpy(slot.sourcePath, canonicalPath, sizeof(slot.sourcePath));
 	__atomic_store_n(&slot.ready, true, __ATOMIC_RELEASE);
 	if (outShadowPath)
@@ -412,8 +463,176 @@ __attribute__((noinline)) bool autoPatchBuildManifest(vnode_t vp, vfs_context_t 
 	return true;
 }
 
+// Isolated stack frame for relative openat()/CWD BuildManifest path resolution.
+// Caller must hold ManifestLockGuard so CWD-relative vnode_open cannot recurse.
+__attribute__((noinline)) bool resolveRelativeManifestPath(const char *relPath, vnode_t startDvp,
+                                                           vfs_context_t callerCtx,
+                                                           char *outPath, size_t outSize) {
+	if (!relPath || relPath[0] == '\0' || relPath[0] == '/' || !outPath || outSize < 2)
+		return false;
+
+	if (startDvp) {
+		char dirBuf[kVfsPathMax] {};
+		int dirLen = static_cast<int>(sizeof(dirBuf));
+		int gpErr = vn_getpath(startDvp, dirBuf, &dirLen);
+		if (gpErr == 0 && dirBuf[0] == '/' &&
+		    joinRelativeVfsPath(dirBuf, relPath, outPath, outSize)) {
+			SYSLOG_COND(state.isDebug, "t2fixup", "resolveRelativeManifestPath: %s -> %s (startDvp)",
+			            relPath, outPath);
+			return true;
+		}
+		SYSLOG_COND(state.isDebug, "t2fixup", "resolveRelativeManifestPath: vn_getpath(startDvp) failed (%d) for %s",
+		            gpErr, relPath);
+	}
+
+	vfs_context_t cctx = callerCtx ? callerCtx : vfs_context_current();
+	vnode_t tmpVp = nullptr;
+	int openErr = vnode_open(relPath, FREAD, 0, 0, &tmpVp, cctx);
+	if (openErr != 0 || !tmpVp) {
+		if (openErr != ENOENT && openErr != ENOTDIR) {
+			SYSLOG_COND(state.isDebug, "t2fixup", "resolveRelativeManifestPath: CWD vnode_open(%s) failed (%d)",
+			            relPath, openErr);
+		}
+		return false;
+	}
+
+	int pathLen = static_cast<int>(outSize);
+	int gpErr = vn_getpath(tmpVp, outPath, &pathLen);
+	vnode_close(tmpVp, FREAD, cctx);
+	if (gpErr != 0 || outPath[0] != '/') {
+		SYSLOG_COND(state.isDebug, "t2fixup", "resolveRelativeManifestPath: vn_getpath(tmpVp) failed (%d) for %s",
+		            gpErr, relPath);
+		return false;
+	}
+
+	SYSLOG_COND(state.isDebug, "t2fixup", "resolveRelativeManifestPath: %s -> %s (CWD)", relPath, outPath);
+	return true;
+}
+
+__attribute__((noinline)) bool ensureManifestPatched(const char *rawPath, vnode_t startDvp,
+                                                     vfs_context_t callerCtx,
+                                                     const char **outShadowPath) {
+	if (outShadowPath)
+		*outShadowPath = nullptr;
+	if (!rawPath || rawPath[0] == '\0')
+		return false;
+
+	if (rawPath[0] == '/') {
+		if (const char *shadowPath = findShadowPathForSource(rawPath)) {
+			if (outShadowPath)
+				*outShadowPath = shadowPath;
+			return true;
+		}
+	}
+
+	ManifestLockGuard guard;
+	if (!guard.locked()) {
+		if (rawPath[0] == '/' && outShadowPath)
+			*outShadowPath = findShadowPathForSource(rawPath);
+		return outShadowPath && *outShadowPath != nullptr;
+	}
+
+	char resolvedBuf[kVfsPathMax] {};
+	const char *targetPath = rawPath;
+	if (rawPath[0] != '/') {
+		if (!resolveRelativeManifestPath(rawPath, startDvp, callerCtx, resolvedBuf, sizeof(resolvedBuf)))
+			return false;
+		targetPath = resolvedBuf;
+	}
+
+	if (isShadowManifestPath(targetPath))
+		return false;
+
+	if (const char *shadowPath = findShadowPathForSource(targetPath)) {
+		if (outShadowPath)
+			*outShadowPath = shadowPath;
+		return true;
+	}
+
+	vfs_context_t kctx = getKernelVfsContext(callerCtx);
+	vnode_t vp = nullptr;
+	int openMode = FREAD | FWRITE;
+	int rwErr = vnode_open(targetPath, openMode, 0, 0, &vp, kctx);
+	int openErr = rwErr;
+	if (openErr != 0 || !vp) {
+		vp = nullptr;
+		if (openErr == ENOENT || openErr == ENOTDIR)
+			return false;
+		SYSLOG_COND(state.isDebug, "t2fixup", "ensureManifestPatched: RW open(%s) failed (%d), retrying RO",
+		            targetPath, openErr);
+		openMode = FREAD;
+		openErr = vnode_open(targetPath, openMode, 0, 0, &vp, kctx);
+		if (openErr != 0 || !vp) {
+			SYSLOG("t2fixup", "ensureManifestPatched: RO open(%s) failed (%d, rwErr=%d)",
+			       targetPath, openErr, rwErr);
+			return false;
+		}
+	}
+
+	bool result = false;
+	if (vnode_vtype(vp) == VREG) {
+		mount_t mp = vnode_mount(vp);
+		bool allowInPlace = ((openMode & FWRITE) != 0) && (!mp || ((vfs_flags(mp) & MNT_RDONLY) == 0));
+		result = autoPatchBuildManifest(vp, kctx, targetPath, allowInPlace, outShadowPath);
+	}
+	vnode_close(vp, openMode, kctx);
+	return result;
+}
+
+__attribute__((noinline)) int lookupAtWithAliasAndPatch(const char *path, int flags, vnode_t *vpp,
+                                                        vfs_context_t ctx, vnode_t startdvp,
+                                                        bool isManifestPath) {
+	if (isManifestPath) {
+		const char *shadowPath = nullptr;
+		ensureManifestPatched(path, startdvp, ctx, &shadowPath);
+		if (shadowPath) {
+			SYSLOG_COND(state.isDebug, "t2fixup", "vnode_lookupat: redirecting %s -> shadow %s",
+			            path, shadowPath);
+			return orgVnodeLookupAt(shadowPath, flags, vpp, ctx, nullptr);
+		}
+		return orgVnodeLookupAt(path, flags, vpp, ctx, startdvp);
+	}
+
+	char aliasBuf[kVfsPathMax] {};
+	const char *lookupPath = path;
+	if (shouldAliasManifest(path, aliasBuf, sizeof(aliasBuf))) {
+		SYSLOG_COND(state.isDebug, "t2fixup", "vnode_lookupat: aliased manifest %s -> %s", path, aliasBuf);
+		lookupPath = aliasBuf;
+	}
+
+	return orgVnodeLookupAt(lookupPath, flags, vpp, ctx, startdvp);
+}
+
+int hookVnodeLookupAt(const char *path, int flags, vnode_t *vpp, vfs_context_t ctx, vnode_t startdvp) {
+	if (!orgVnodeLookupAt)
+		return ENOENT;
+
+	if (!path || state.isDormant || isCurrentThreadManifestBuilder() || isShadowManifestPath(path))
+		return orgVnodeLookupAt(path, flags, vpp, ctx, startdvp);
+
+	bool isManifestPath = strstr(path, "BuildManifest.plist") != nullptr;
+	if (!isManifestPath && !isManifestCandidatePath(path))
+		return orgVnodeLookupAt(path, flags, vpp, ctx, startdvp);
+
+	if (!isProcessScopedForVfs())
+		return orgVnodeLookupAt(path, flags, vpp, ctx, startdvp);
+
+	return lookupAtWithAliasAndPatch(path, flags, vpp, ctx, startdvp, isManifestPath);
+}
+
 __attribute__((noinline)) int lookupWithAliasAndPatch(const char *path, int flags, vnode_t *vpp,
                                                       vfs_context_t ctx, bool isManifestPath) {
+	if (isManifestPath) {
+		const char *shadowPath = nullptr;
+		ensureManifestPatched(path, nullptr, ctx, &shadowPath);
+		if (shadowPath) {
+			SYSLOG_COND(state.isDebug, "t2fixup", "vnode_lookup: redirecting %s -> shadow %s",
+			            path, shadowPath);
+			return orgVnodeLookup(shadowPath, flags, vpp, ctx);
+		}
+		return orgVnodeLookup(path, flags, vpp, ctx);
+	}
+
 	char aliasBuf[kVfsPathMax] {};
 	const char *lookupPath = path;
 	if (shouldAliasManifest(path, aliasBuf, sizeof(aliasBuf))) {
@@ -421,23 +640,7 @@ __attribute__((noinline)) int lookupWithAliasAndPatch(const char *path, int flag
 		lookupPath = aliasBuf;
 	}
 
-	int rc = orgVnodeLookup(lookupPath, flags, vpp, ctx);
-	if (rc == 0 && vpp && *vpp && (isManifestPath || strstr(lookupPath, "BuildManifest.plist") != nullptr)) {
-		const char *shadowPath = nullptr;
-		{
-			ManifestLockGuard guard;
-			if (guard.locked())
-				autoPatchBuildManifest(*vpp, ctx, lookupPath, true, &shadowPath);
-			else
-				shadowPath = findShadowPathForSource(lookupPath);
-		}
-		if (shadowPath) {
-			vnode_put(*vpp);
-			*vpp = nullptr;
-			return orgVnodeLookup(shadowPath, flags, vpp, ctx);
-		}
-	}
-	return rc;
+	return orgVnodeLookup(lookupPath, flags, vpp, ctx);
 }
 
 int hookVnodeLookup(const char *path, int flags, vnode_t *vpp, vfs_context_t ctx) {
@@ -453,14 +656,6 @@ int hookVnodeLookup(const char *path, int flags, vnode_t *vpp, vfs_context_t ctx
 
 	if (!isProcessScopedForVfs())
 		return orgVnodeLookup(path, flags, vpp, ctx);
-
-	if (isManifestPath) {
-		if (const char *shadowPath = findShadowPathForSource(path)) {
-			SYSLOG_COND(state.isDebug, "t2fixup", "vnode_lookup: redirecting %s -> shadow %s",
-			            path, shadowPath);
-			return orgVnodeLookup(shadowPath, flags, vpp, ctx);
-		}
-	}
 
 	return lookupWithAliasAndPatch(path, flags, vpp, ctx, isManifestPath);
 }
@@ -512,30 +707,9 @@ __attribute__((noinline)) int handleNameiIntercept(void *rawNdp, bool *didHandle
 		return 0;
 
 	if (isManifestPath) {
-		const char *shadowPath = findShadowPathForSource(pathBuf);
-		if (!shadowPath) {
-			ManifestLockGuard guard;
-			if (guard.locked()) {
-				shadowPath = findShadowPathForSource(pathBuf);
-				if (!shadowPath) {
-					vfs_context_t ctx = vfs_context_current();
-					vnode_t vp = nullptr;
-					int openMode = FREAD | FWRITE;
-					int openErr = vnode_open(pathBuf, openMode, 0, 0, &vp, ctx);
-					if (openErr != 0 || !vp) {
-						vp = nullptr;
-						if (openErr == EROFS || openErr == EACCES || openErr == EPERM) {
-							openMode = FREAD;
-							openErr = vnode_open(pathBuf, openMode, 0, 0, &vp, ctx);
-						}
-					}
-					if (openErr == 0 && vp) {
-						autoPatchBuildManifest(vp, ctx, pathBuf, (openMode & FWRITE) != 0, &shadowPath);
-						vnode_close(vp, openMode, ctx);
-					}
-				}
-			}
-		}
+		vnode_t startDvp = ((ndp->cn_flags & kNameiUsedvp) != 0) ? ndp->ni_dvp : nullptr;
+		const char *shadowPath = nullptr;
+		ensureManifestPatched(pathBuf, startDvp, vfs_context_current(), &shadowPath);
 		if (shadowPath) {
 			SYSLOG_COND(state.isDebug, "t2fixup", "namei: redirecting %s -> shadow %s",
 			            pathBuf, shadowPath);
@@ -724,13 +898,32 @@ void installVfsHooks(KernelPatcher &patcher) {
 		SYSLOG("t2fixup", "Stage 2 cs_validate_page route disabled by default (use -t2cspage to enable)");
 	}
 
-	KernelPatcher::RouteRequest lookupReq("_vnode_lookup", hookVnodeLookup, orgVnodeLookup);
-	if (patcher.routeMultiple(KernelPatcher::KernelID, &lookupReq, 1)) {
-		SYSLOG("t2fixup", "Hooked _vnode_lookup successfully");
+	fnVfsContextKernel = reinterpret_cast<t_vfsContextKernel>(
+		patcher.solveSymbol(KernelPatcher::KernelID, "_vfs_context_kernel"));
+	if (fnVfsContextKernel) {
+		SYSLOG("t2fixup", "Resolved _vfs_context_kernel for BuildManifest patching");
 	} else {
-		SYSLOG("t2fixup", "Failed to hook _vnode_lookup (%d)", patcher.getError());
+		SYSLOG("t2fixup", "Failed to resolve _vfs_context_kernel (%d); falling back to vfs_context_current",
+		       patcher.getError());
 		patcher.clearError();
-		orgVnodeLookup = nullptr;
+	}
+
+	KernelPatcher::RouteRequest lookupAtReq("_vnode_lookupat", hookVnodeLookupAt, orgVnodeLookupAt);
+	if (patcher.routeMultiple(KernelPatcher::KernelID, &lookupAtReq, 1)) {
+		SYSLOG("t2fixup", "Hooked _vnode_lookupat successfully");
+	} else {
+		SYSLOG("t2fixup", "Failed to hook _vnode_lookupat (%d); trying _vnode_lookup", patcher.getError());
+		patcher.clearError();
+		orgVnodeLookupAt = nullptr;
+
+		KernelPatcher::RouteRequest lookupReq("_vnode_lookup", hookVnodeLookup, orgVnodeLookup);
+		if (patcher.routeMultiple(KernelPatcher::KernelID, &lookupReq, 1)) {
+			SYSLOG("t2fixup", "Hooked _vnode_lookup successfully");
+		} else {
+			SYSLOG("t2fixup", "Failed to hook _vnode_lookup (%d)", patcher.getError());
+			patcher.clearError();
+			orgVnodeLookup = nullptr;
+		}
 	}
 
 	KernelPatcher::RouteRequest nameiReq("_namei", hookNamei, orgNamei);

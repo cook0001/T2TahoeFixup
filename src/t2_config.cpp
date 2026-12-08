@@ -117,6 +117,8 @@ constexpr const char *kStage1UnarchiveTargets[] = {
 constexpr const char *kStage2UpdateTargets[] = {
 	"UpdateBrain",
 	"com.apple.Mobile",
+	"Cryptegraft",
+	"cryptegraft",
 	"OSInstaller",
 	"OSISetup",
 	"bridgeosupdated",
