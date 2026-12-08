@@ -351,6 +351,57 @@ void testApBoardIdPolicy() {
 	assert(!t2fixup::isApBoardIdSpoofProcess(nullptr));
 }
 
+void testBuildManifestProcessPolicy() {
+	// Stage 2 MSU, installer, Cryptex, and personalization processes must be allowed.
+	assert(t2fixup::isBuildManifestPatchProcess("com.apple.MobileSoftwareUpdate.UpdateBrainService"));
+	assert(t2fixup::isBuildManifestPatchProcess("com.apple.MobileSoftwareUpdate.U"));
+	assert(t2fixup::isBuildManifestPatchProcess("com.apple.Mobile"));
+	assert(t2fixup::isBuildManifestPatchProcess("UpdateBrainService"));
+	assert(t2fixup::isBuildManifestPatchProcess("CryptegraftService"));
+	assert(t2fixup::isBuildManifestPatchProcess("cryptegraft"));
+	assert(t2fixup::isBuildManifestPatchProcess("OSInstaller"));
+	assert(t2fixup::isBuildManifestPatchProcess("OSISetup"));
+	assert(t2fixup::isBuildManifestPatchProcess("OSUpdateAssistant"));
+	assert(t2fixup::isBuildManifestPatchProcess("osupdateassistd"));
+	assert(t2fixup::isBuildManifestPatchProcess("macOS Update Assistant"));
+	assert(t2fixup::isBuildManifestPatchProcess("macOS Update Ass"));
+	assert(t2fixup::isBuildManifestPatchProcess("macOS-Updateassistent"));
+	assert(t2fixup::isBuildManifestPatchProcess("bootinstalld"));
+	assert(t2fixup::isBuildManifestPatchProcess("CleanupPreparePathService"));
+	assert(t2fixup::isBuildManifestPatchProcess("ramrod"));
+	assert(t2fixup::isBuildManifestPatchProcess("cryptexd"));
+	assert(t2fixup::isBuildManifestPatchProcess("cryptexctl"));
+	assert(t2fixup::isBuildManifestPatchProcess("system_installd"));
+	assert(t2fixup::isBuildManifestPatchProcess("installd"));
+
+	// Early-boot, UI, kernel, filesystem, Stage 1 unarchiver, and firmware updater exclusions.
+	assert(!t2fixup::isBuildManifestPatchProcess("kernel_task"));
+	assert(!t2fixup::isBuildManifestPatchProcess("launchd"));
+	assert(!t2fixup::isBuildManifestPatchProcess("WindowServer"));
+	assert(!t2fixup::isBuildManifestPatchProcess("Installer Progress"));
+	assert(!t2fixup::isBuildManifestPatchProcess("Language Chooser"));
+	assert(!t2fixup::isBuildManifestPatchProcess("diskarbitrationd"));
+	assert(!t2fixup::isBuildManifestPatchProcess("diskmanagementd"));
+	assert(!t2fixup::isBuildManifestPatchProcess("mount_apfs"));
+	assert(!t2fixup::isBuildManifestPatchProcess("fseventsd"));
+	assert(!t2fixup::isBuildManifestPatchProcess("mds"));
+	assert(!t2fixup::isBuildManifestPatchProcess("osinstallersetupd"));
+	assert(!t2fixup::isBuildManifestPatchProcess("InstallAssistant"));
+	assert(!t2fixup::isBuildManifestPatchProcess("startosinstall"));
+	assert(!t2fixup::isBuildManifestPatchProcess("installer"));
+	assert(!t2fixup::isBuildManifestPatchProcess("softwareupdated"));
+	assert(!t2fixup::isBuildManifestPatchProcess("bsdtar"));
+	assert(!t2fixup::isBuildManifestPatchProcess("ditto"));
+	assert(!t2fixup::isBuildManifestPatchProcess("mobileassetd"));
+	assert(!t2fixup::isBuildManifestPatchProcess("com.apple.MobileAsset.AssetServ"));
+	assert(!t2fixup::isBuildManifestPatchProcess("bridgeosupdated"));
+	assert(!t2fixup::isBuildManifestPatchProcess("bridgeOSUpdate"));
+	assert(!t2fixup::isBuildManifestPatchProcess("FirmwareUpdateLauncher"));
+	assert(!t2fixup::isBuildManifestPatchProcess("efiupdater"));
+	assert(!t2fixup::isBuildManifestPatchProcess(""));
+	assert(!t2fixup::isBuildManifestPatchProcess(nullptr));
+}
+
 void testFileRoundTrip(const char *inPath, const char *outPath, bool expectAlreadyCovered) {
 	FILE *f = fopen(inPath, "rb");
 	assert(f != nullptr);
@@ -418,6 +469,7 @@ int main(int argc, char **argv) {
 	testPreferredOverrideAndFallback();
 	testMalformedInputs();
 	testApBoardIdPolicy();
+	testBuildManifestProcessPolicy();
 	printf("All synthetic manifest tests passed.\n");
 
 	if (argc >= 3 && strcmp(argv[1], "--patch-file") == 0) {

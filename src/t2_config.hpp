@@ -24,6 +24,7 @@ struct T2State {
 	bool isNativeSupported;
 	bool noAcmFix;
 	bool noApBoardFix;
+	bool noVfsFix;
 	bool enableCsPage;
 };
 

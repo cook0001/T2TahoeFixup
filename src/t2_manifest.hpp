@@ -54,6 +54,7 @@ constexpr uint32_t kDefaultTargetApBoardId = 0x3E; // j214kap (MacBookPro16,2)
 uint32_t resolveTargetApBoardId(const char *bridgeModel);
 bool isDroppedApBoardId(uint32_t boardId);
 bool isApBoardIdSpoofProcess(const char *procName);
+bool isBuildManifestPatchProcess(const char *procName);
 
 } // namespace t2fixup
 

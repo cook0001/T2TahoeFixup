@@ -45,6 +45,7 @@ T2State state {
 	false,
 	false,
 	false,
+	false,
 	false
 };
 
@@ -157,11 +158,15 @@ bool iequalsN(const char *a, const char *b, size_t n) {
 } // namespace
 
 void readBootArguments() {
-	state.isDebug = ADDPR(debugEnabled) || hasBootFlag("-t2tahoefixupdbg") || hasBootFlag("-t2dbg");
+	// Lilu's plugin_start.cpp invokes pluginStart() before parsing -liludbgall into
+	// ADDPR(debugEnabled), so parse -liludbgall here directly as well.
+	state.isDebug = ADDPR(debugEnabled) || hasBootFlag("-t2tahoefixupdbg") ||
+	                hasBootFlag("-t2dbg") || hasBootFlag("-liludbgall");
 	state.isForced = hasBootFlag("-t2tahoeforce");
 	state.isDormant = hasBootFlag("-t2tahoedormant");
 	state.noAcmFix = hasBootFlag("-t2noacmfix");
 	state.noApBoardFix = hasBootFlag("-t2noapboardfix");
+	state.noVfsFix = hasBootFlag("-t2novfs");
 	state.enableCsPage = hasBootFlag("-t2cspage");
 
 	char bridgeBuf[sizeof(state.activeBridgeModel)] {};

@@ -635,6 +635,12 @@ bool isShadowManifestPath(const char *path) {
 	if (!path || path[0] == '\0')
 		return false;
 
+	// Fast path: skip stack normalization and prefix scans for normal VFS paths.
+	constexpr char kShadowMarker[] = "BuildManifest_T2";
+	constexpr size_t kShadowMarkerLen = sizeof(kShadowMarker) - 1;
+	if (!findExact(path, strlen(path), kShadowMarker, kShadowMarkerLen))
+		return false;
+
 	static constexpr const char *kShadowPrefixes[] = {
 		"/private/var/MobileSoftwareUpdate/BuildManifest_T2",
 		"/var/MobileSoftwareUpdate/BuildManifest_T2",
@@ -746,6 +752,54 @@ constexpr const char *kApBoardSpoofTargets[] = {
 	"cryptexctl",
 };
 
+// Stage 2 / MSU / Cryptex / personalization processes that look up dropped T2
+// ApBoardID / DeviceClass entries in BuildManifest.plist.
+// Explicitly excludes kernel_task, early Recovery/UI daemons (launchd, WindowServer,
+// Installer Progress, Language Chooser, diskarbitrationd, apfs, fseventsd),
+// Stage 1 unarchivers, and bridgeOS/EFI firmware updaters.
+constexpr const char *kBuildManifestPatchTargets[] = {
+	"com.apple.MobileSoftwareUpdate.",
+	"UpdateBrain",
+	"Cryptegraft",
+	"cryptegraft",
+	"MobileSoftwareUpdate",
+	"OSInstaller",
+	"OSISetup",
+	"OSUpdateAssistant",
+	"osupdateassist",
+	"macOS Update Assistant",
+	"macOS-Updateass",
+	"bootinstalld",
+	"CleanupPrepare",
+	"ramrod",
+	"cryptexd",
+	"cryptexctl",
+	"system_installd",
+	"installd",
+	"Install macOS",
+};
+
+bool matchesProcessTargetList(const char *procName, const char *const *targets, size_t count) {
+	if (!procName || procName[0] == '\0')
+		return false;
+
+	size_t nameLen = strlen(procName);
+	for (size_t i = 0; i < count; ++i) {
+		const char *target = targets[i];
+		if (strcmp(procName, target) == 0)
+			return true;
+
+		size_t targetLen = strlen(target);
+		// BSD p_comm truncates process names at 16 characters.
+		if (nameLen == 16 && targetLen >= 17 && strncmp(procName, target, 16) == 0)
+			return true;
+
+		if (strncmp(procName, target, targetLen) == 0)
+			return true;
+	}
+	return false;
+}
+
 } // namespace
 
 uint32_t resolveTargetApBoardId(const char *bridgeModel) {
@@ -770,23 +824,13 @@ bool isDroppedApBoardId(uint32_t boardId) {
 }
 
 bool isApBoardIdSpoofProcess(const char *procName) {
-	if (!procName || procName[0] == '\0')
-		return false;
+	return matchesProcessTargetList(procName, kApBoardSpoofTargets,
+	                                sizeof(kApBoardSpoofTargets) / sizeof(kApBoardSpoofTargets[0]));
+}
 
-	size_t nameLen = strlen(procName);
-	for (const char *target : kApBoardSpoofTargets) {
-		if (strcmp(procName, target) == 0)
-			return true;
-
-		size_t targetLen = strlen(target);
-		// BSD p_comm truncates process names at 16 characters.
-		if (nameLen == 16 && targetLen >= 17 && strncmp(procName, target, 16) == 0)
-			return true;
-
-		if (strncmp(procName, target, targetLen) == 0)
-			return true;
-	}
-	return false;
+bool isBuildManifestPatchProcess(const char *procName) {
+	return matchesProcessTargetList(procName, kBuildManifestPatchTargets,
+	                                sizeof(kBuildManifestPatchTargets) / sizeof(kBuildManifestPatchTargets[0]));
 }
 
 } // namespace t2fixup
