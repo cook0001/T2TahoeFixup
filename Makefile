@@ -1,4 +1,4 @@
-VERSION := 1.1.4
+VERSION := 1.1.5
 PRODUCT := T2TahoeFixup
 LILU_VERSION := 1.7.2
 
@@ -26,7 +26,7 @@ COMMON_FLAGS := \
 	-DLILU_KEXTPATCH_SUPPORT=1 \
 	-fno-builtin \
 	-fno-common \
-	-fno-stack-protector \
+	-fstack-protector-strong \
 	-Wall -Wextra -Werror=return-type
 
 CFLAGS := $(COMMON_FLAGS) -std=c11

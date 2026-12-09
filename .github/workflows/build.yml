@@ -12,7 +12,7 @@ jobs:
     runs-on: macos-15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Fetch MacKernelSDK and Lilu SDK
         run: make deps
@@ -31,6 +31,8 @@ jobs:
             ! otool -l "$bin" | grep -q "LC_DYLD_CHAINED_FIXUPS"
             nm "$bin" | grep -q "_kDroppedBoardIds"
             nm "$bin" | grep -q "_kDroppedBoardModels"
+            nm -u "$bin" | grep -q "___stack_chk_fail"
+            nm -u "$bin" | grep -q "___stack_chk_guard"
           done
 
           VERSION="$(awk -F':= *' '/^VERSION[[:space:]]*:=/ {print $2}' Makefile)"
@@ -46,7 +48,8 @@ jobs:
           BOOT_ARGS = [
               "-t2tahoefixupoff", "-t2off", "-t2tahoefixupdbg", "-t2dbg",
               "-t2tahoefixupbeta", "-t2beta", "-t2tahoeforce", "-t2tahoedormant",
-              "-t2noacmfix", "-t2cspage", "t2tahoe-bridge", "t2tahoe-board",
+              "-t2noacmfix", "-t2noapboardfix", "-t2novfs", "-t2cspage",
+              "-liludbgall", "t2tahoe-bridge", "t2tahoe-board",
           ]
 
           def read_ptr_array(data, sym_name):
@@ -100,11 +103,12 @@ jobs:
                   needle = b"\0" + arg.encode() + b"\0"
                   assert needle in binary, f"missing boot-arg {arg}"
               assert b"AppleImage4" not in binary and b"image4_trust" not in binary
+              assert b"_vnode_lookupat" not in binary and b"_vnode_lookup\0" not in binary
               print(f"{cfg}: verified OK ({len(ids)} board IDs, {len(models)} bridge models)")
           PY
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: T2TahoeFixup-${{ env.VERSION }}
           path: |
