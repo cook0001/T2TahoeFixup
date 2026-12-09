@@ -748,6 +748,9 @@ constexpr const char *kApBoardSpoofTargets[] = {
 	"macOS Update Assistant",
 	"macOS-Updateass",
 	"Install macOS",
+	"bootinstalld",
+	"CleanupPrepare",
+	"ramrod",
 	"cryptexd",
 	"cryptexctl",
 };
@@ -818,6 +821,20 @@ bool isDroppedApBoardId(uint32_t boardId) {
 	for (const auto &drop : kDroppedT2Identities) {
 		uint64_t val = 0;
 		if (parseHexU64(drop.apBoardId, strlen(drop.apBoardId), &val) && val == boardId)
+			return true;
+	}
+	return false;
+}
+
+bool isDroppedBridgeModel(const char *model, size_t len) {
+	if (!model || len == 0)
+		return false;
+	while (len > 0 && model[len - 1] == '\0')
+		--len;
+	if (len == 0)
+		return false;
+	for (const auto &drop : kDroppedT2Identities) {
+		if (iequalsSpan(model, len, drop.bridgeModel, strlen(drop.bridgeModel)))
 			return true;
 	}
 	return false;

@@ -296,17 +296,89 @@ __attribute__((noinline)) OSObject *copySpoofedApBoardId(const void *self, const
 	return spoofed;
 }
 
+bool equalsBridgeModelInsensitive(const char *a, size_t aLen, const char *b) {
+	size_t bLen = strlen(b);
+	if (aLen != bLen)
+		return false;
+	for (size_t i = 0; i < aLen; ++i) {
+		if (asciiLower(a[i]) != asciiLower(b[i]))
+			return false;
+	}
+	return true;
+}
+
+__attribute__((noinline)) OSObject *copySpoofedHardwareModel(const void *self, const uint8_t *guid, const char *name) {
+	char procName[64] {};
+	proc_selfname(procName, sizeof(procName));
+	procName[sizeof(procName) - 1] = '\0';
+	if (!isApBoardIdSpoofProcess(procName))
+		return orgCopyPropertyWithGUIDAndName(self, guid, name);
+
+	OSObject *orig = orgCopyPropertyWithGUIDAndName(self, guid, name);
+	if (!orig)
+		return nullptr;
+
+	const char *realStr = nullptr;
+	size_t realLen = 0;
+	bool isData = false;
+	bool hadTrailingNul = false;
+
+	if (auto *origData = OSDynamicCast(OSData, orig)) {
+		unsigned int rawLen = origData->getLength();
+		if (rawLen == 0 || rawLen > 64)
+			return orig;
+		realStr = static_cast<const char *>(origData->getBytesNoCopy());
+		realLen = rawLen;
+		hadTrailingNul = (realStr[rawLen - 1] == '\0');
+		while (realLen > 0 && realStr[realLen - 1] == '\0')
+			--realLen;
+		isData = true;
+	} else if (auto *origStr = OSDynamicCast(OSString, orig)) {
+		realStr = origStr->getCStringNoCopy();
+		realLen = origStr->getLength();
+	} else {
+		return orig;
+	}
+
+	if (!realStr || realLen == 0)
+		return orig;
+	if (!state.isForced && !isDroppedBridgeModel(realStr, realLen))
+		return orig;
+	if (equalsBridgeModelInsensitive(realStr, realLen, state.activeBridgeModel))
+		return orig;
+
+	OSObject *spoofed = nullptr;
+	if (isData) {
+		unsigned int outLen = static_cast<unsigned int>(strlen(state.activeBridgeModel) + (hadTrailingNul ? 1 : 0));
+		spoofed = OSData::withBytes(state.activeBridgeModel, outLen);
+	} else {
+		spoofed = OSString::withCString(state.activeBridgeModel);
+	}
+	if (!spoofed)
+		return orig;
+
+	SYSLOG("t2fixup", "IODTNVRAM HardwareModel (%s): %.*s -> %s",
+	       procName, static_cast<int>(realLen), realStr, state.activeBridgeModel);
+	orig->release();
+	return spoofed;
+}
+
 OSObject *hookCopyPropertyWithGUIDAndName(const void *self, const uint8_t *guid, const char *name) {
 	if (!orgCopyPropertyWithGUIDAndName)
 		return nullptr;
 
 	if (state.isDormant || state.isNativeSupported || state.noApBoardFix ||
-	    !guid || !name || strcmp(name, "ApBoardID") != 0 ||
+	    !guid || !name ||
 	    memcmp(guid, kAppleSecureBootGuid, sizeof(kAppleSecureBootGuid)) != 0) {
 		return orgCopyPropertyWithGUIDAndName(self, guid, name);
 	}
 
-	return copySpoofedApBoardId(self, guid, name);
+	if (strcmp(name, "ApBoardID") == 0)
+		return copySpoofedApBoardId(self, guid, name);
+	if (strcmp(name, "HardwareModel") == 0)
+		return copySpoofedHardwareModel(self, guid, name);
+
+	return orgCopyPropertyWithGUIDAndName(self, guid, name);
 }
 
 } // namespace
@@ -486,7 +558,7 @@ void installNvramHooks(KernelPatcher &patcher) {
 		hookCopyPropertyWithGUIDAndName,
 		orgCopyPropertyWithGUIDAndName);
 	if (patcher.routeMultiple(KernelPatcher::KernelID, &req, 1)) {
-		SYSLOG("t2fixup", "Hooked IODTNVRAM::copyPropertyWithGUIDAndName (target ApBoardID=0x%02x for %s)",
+		SYSLOG("t2fixup", "Hooked IODTNVRAM::copyPropertyWithGUIDAndName (target ApBoardID=0x%02x, HardwareModel=%s)",
 		       resolveTargetApBoardId(state.activeBridgeModel), state.activeBridgeModel);
 	} else {
 		SYSLOG("t2fixup", "Failed to hook IODTNVRAM::copyPropertyWithGUIDAndName (%d)", patcher.getError());

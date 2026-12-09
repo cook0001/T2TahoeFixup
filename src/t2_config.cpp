@@ -1,8 +1,10 @@
 #include "t2_config.hpp"
+#include "t2_manifest.hpp"
 
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IORegistryEntry.h>
 #include <libkern/c++/OSData.h>
+#include <libkern/c++/OSString.h>
 #include <pexpert/pexpert.h>
 #include <string.h>
 
@@ -155,6 +157,54 @@ bool iequalsN(const char *a, const char *b, size_t n) {
 	return true;
 }
 
+bool hasDroppedT2FirmwareIdentity() {
+	IORegistryEntry *options = IORegistryEntry::fromPath("/options", gIODTPlane);
+	if (!options)
+		return false;
+
+	bool dropped = false;
+	if (OSObject *apBoardObj = options->copyProperty("94B73556-2197-4702-82A8-3E1337DAFBFB:ApBoardID")) {
+		if (auto *apBoardData = OSDynamicCast(OSData, apBoardObj)) {
+			unsigned int len = apBoardData->getLength();
+			if (len > 0 && len <= sizeof(uint32_t)) {
+				uint32_t boardId = 0;
+				memcpy(&boardId, apBoardData->getBytesNoCopy(), len);
+				if (isDroppedApBoardId(boardId)) {
+					SYSLOG("t2fixup", "Dropped T2 firmware ApBoardID 0x%02x detected; staying active", boardId);
+					dropped = true;
+				}
+			}
+		}
+		apBoardObj->release();
+	}
+
+	if (!dropped) {
+		if (OSObject *hwModelObj = options->copyProperty("94B73556-2197-4702-82A8-3E1337DAFBFB:HardwareModel")) {
+			const char *bytes = nullptr;
+			size_t len = 0;
+			if (auto *hwData = OSDynamicCast(OSData, hwModelObj)) {
+				bytes = static_cast<const char *>(hwData->getBytesNoCopy());
+				len = hwData->getLength();
+			} else if (auto *hwStr = OSDynamicCast(OSString, hwModelObj)) {
+				bytes = hwStr->getCStringNoCopy();
+				len = hwStr->getLength();
+			}
+			if (bytes && len > 0 && isDroppedBridgeModel(bytes, len)) {
+				size_t printLen = len;
+				while (printLen > 0 && bytes[printLen - 1] == '\0')
+					--printLen;
+				SYSLOG("t2fixup", "Dropped T2 firmware HardwareModel %.*s detected; staying active",
+				       static_cast<int>(printLen), bytes);
+				dropped = true;
+			}
+			hwModelObj->release();
+		}
+	}
+
+	options->release();
+	return dropped;
+}
+
 } // namespace
 
 void readBootArguments() {
@@ -197,6 +247,11 @@ void readBootArguments() {
 void checkNativeSupport() {
 	state.isNativeSupported = false;
 	if (state.isForced || !gIODTPlane)
+		return;
+
+	// T2 firmware protects Apple Secure Boot NVRAM variables from OpenCore SetVariable
+	// overrides, so check them first before trusting spoofable SMBIOS model/board-id.
+	if (hasDroppedT2FirmwareIdentity())
 		return;
 
 	IORegistryEntry *root = IORegistryEntry::fromPath("/", gIODTPlane);

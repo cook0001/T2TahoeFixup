@@ -317,6 +317,27 @@ void testApBoardIdPolicy() {
 	for (uint32_t id : kNative)
 		assert(!t2fixup::isDroppedApBoardId(id));
 
+	// All 10 dropped T2 bridge models must match (including case-insensitivity and trailing NULs).
+	constexpr const char *kDroppedModels[] = {
+		"j680ap", "j137ap", "j140kap", "j140aap", "j132ap",
+		"j174ap", "j780ap", "j213ap", "j223ap", "j230kap",
+	};
+	for (const char *m : kDroppedModels) {
+		assert(t2fixup::isDroppedBridgeModel(m, strlen(m)));
+		assert(t2fixup::isDroppedBridgeModel(m, strlen(m) + 1)); // includes trailing NUL
+	}
+	assert(t2fixup::isDroppedBridgeModel("J174AP\0\0", 8));
+	assert(t2fixup::isDroppedBridgeModel("J230KAP", 7));
+
+	constexpr const char *kNativeModels[] = {
+		"j152fap", "j160ap", "j185ap", "j185fap", "j214ap",
+		"j214kap", "j215ap", "x86legacyap", "", "j174apx",
+	};
+	for (const char *m : kNativeModels)
+		assert(!t2fixup::isDroppedBridgeModel(m, strlen(m)));
+	assert(!t2fixup::isDroppedBridgeModel("\0\0", 2));
+	assert(!t2fixup::isDroppedBridgeModel(nullptr, 0));
+
 	// Positive MSU/Splat/Cryptex process matches (full, 32-char p_name, and 16-char p_comm).
 	assert(t2fixup::isApBoardIdSpoofProcess("com.apple.MobileSoftwareUpdate.UpdateBrainService"));
 	assert(t2fixup::isApBoardIdSpoofProcess("com.apple.MobileSoftwareUpdate.U"));
@@ -331,6 +352,9 @@ void testApBoardIdPolicy() {
 	assert(t2fixup::isApBoardIdSpoofProcess("macOS Update Ass"));
 	assert(t2fixup::isApBoardIdSpoofProcess("macOS-Updateassistent"));
 	assert(t2fixup::isApBoardIdSpoofProcess("softwareupdated"));
+	assert(t2fixup::isApBoardIdSpoofProcess("bootinstalld"));
+	assert(t2fixup::isApBoardIdSpoofProcess("CleanupPreparePathService"));
+	assert(t2fixup::isApBoardIdSpoofProcess("ramrod"));
 	assert(t2fixup::isApBoardIdSpoofProcess("cryptexd"));
 	assert(t2fixup::isApBoardIdSpoofProcess("cryptexctl"));
 

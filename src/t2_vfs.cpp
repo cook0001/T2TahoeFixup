@@ -28,6 +28,7 @@ constexpr size_t kVfsPathMax = 1024;
 constexpr uint32_t kNameiOpLookup = 0U;
 constexpr uint32_t kNameiOpMask = 0x3U;
 constexpr uint32_t kNameiUsedvp = 0x00400000U;
+constexpr uint32_t kNameiContLookup = 0x00000002U;
 constexpr uint32_t kNameiResolveBeneath = 0x00004000U;
 
 // Verified against macOS 26.7.3 (XNU 25.6.0) _namei, _vnode_lookupat, and _vnode_open:
@@ -35,7 +36,7 @@ constexpr uint32_t kNameiResolveBeneath = 0x00004000U;
 //   +0x030: ni_dvp (start directory when USEDVP is set),
 //   +0x150: ni_cnd.cn_nameiop (LOOKUP = 0, OPMASK = 0x3),
 //   +0x154: ni_cnd.cn_flags (USEDVP = 0x00400000),
-//   +0x190: ni_flag (NAMEI_RESOLVE_BENEATH = 0x00004000).
+//   +0x190: ni_flag (NAMEI_CONTLOOKUP = 0x2, NAMEI_RESOLVE_BENEATH = 0x4000).
 struct T2NameiData {
 	user_addr_t ni_dirp;
 	enum uio_seg ni_segflg;
@@ -677,8 +678,10 @@ int hookNamei(void *rawNdp) {
 		return EINVAL;
 
 	auto *ndp = static_cast<T2NameiData *>(rawNdp);
-	if (!ndp || !ndp->ni_dirp || state.isDormant || isCurrentThreadManifestBuilder())
+	if (!ndp || !ndp->ni_dirp || (ndp->ni_flag & kNameiContLookup) != 0 ||
+	    state.isDormant || isCurrentThreadManifestBuilder()) {
 		return orgNamei(rawNdp);
+	}
 
 	bool didHandle = false;
 	int rc = handleNameiIntercept(rawNdp, &didHandle);
