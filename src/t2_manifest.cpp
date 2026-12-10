@@ -730,6 +730,8 @@ constexpr TargetApBoardEntry kTargetApBoardIds[] = {
 // kernel_task, and user diagnostic utilities.
 constexpr const char *kApBoardSpoofTargets[] = {
 	"com.apple.MobileSoftwareUpdate.",
+	"com.apple.NRD.",
+	"com.apple.mobile.softwareupdated",
 	"UpdateBrain",
 	"Cryptegraft",
 	"cryptegraft",
@@ -762,6 +764,7 @@ constexpr const char *kApBoardSpoofTargets[] = {
 // Stage 1 unarchivers, and bridgeOS/EFI firmware updaters.
 constexpr const char *kBuildManifestPatchTargets[] = {
 	"com.apple.MobileSoftwareUpdate.",
+	"com.apple.NRD.",
 	"UpdateBrain",
 	"Cryptegraft",
 	"cryptegraft",
@@ -804,6 +807,46 @@ bool matchesProcessTargetList(const char *procName, const char *const *targets, 
 }
 
 } // namespace
+
+SecureBootNvramVar classifySecureBootNvramKey(const char *key) {
+	if (!key || key[0] == '\0')
+		return SecureBootNvramVar::None;
+
+	if (key[0] == '9' && key[1] == '4') {
+		static constexpr char kSbGuidPrefix[] = "94B73556-2197-4702-82A8-3E1337DAFBFB";
+		static constexpr size_t kSbGuidLen = sizeof(kSbGuidPrefix) - 1;
+		for (size_t i = 0; i < kSbGuidLen; ++i) {
+			if (key[i] == '\0' || toLowerAscii(key[i]) != toLowerAscii(kSbGuidPrefix[i]))
+				return SecureBootNvramVar::None;
+		}
+		if (key[kSbGuidLen] != ':')
+			return SecureBootNvramVar::None;
+
+		const char *varName = key + kSbGuidLen + 1;
+		if (strcmp(varName, "ApBoardID") == 0)
+			return SecureBootNvramVar::ApBoardID;
+		if (strcmp(varName, "HardwareModel") == 0)
+			return SecureBootNvramVar::HardwareModel;
+		return SecureBootNvramVar::None;
+	}
+
+	if (key[0] == '4' && (key[1] == 'D' || key[1] == 'd')) {
+		static constexpr char kVendorGuidPrefix[] = "4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14";
+		static constexpr size_t kVendorGuidLen = sizeof(kVendorGuidPrefix) - 1;
+		for (size_t i = 0; i < kVendorGuidLen; ++i) {
+			if (key[i] == '\0' || toLowerAscii(key[i]) != toLowerAscii(kVendorGuidPrefix[i]))
+				return SecureBootNvramVar::None;
+		}
+		if (key[kVendorGuidLen] != ':')
+			return SecureBootNvramVar::None;
+
+		const char *varName = key + kVendorGuidLen + 1;
+		if (strcmp(varName, "BridgeOSHardwareModel") == 0)
+			return SecureBootNvramVar::BridgeOSHardwareModel;
+	}
+
+	return SecureBootNvramVar::None;
+}
 
 uint32_t resolveTargetApBoardId(const char *bridgeModel) {
 	if (!bridgeModel || bridgeModel[0] == '\0')

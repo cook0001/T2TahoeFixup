@@ -47,14 +47,14 @@ bool hookShouldJoinPMtreeOnSEPManager(void *self) {
 
 } // namespace
 
-void hookAcmSymbols(KernelPatcher &patcher, size_t index) {
+void hookAcmSymbols(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
 	if (state.noAcmFix)
 		return;
 
 	if (!orgGetEOSDeviceType) {
 		KernelPatcher::RouteRequest req("__ZN14ACMKernelUtils16getEOSDeviceTypeEv",
 		                                hookGetEOSDeviceType, orgGetEOSDeviceType);
-		if (patcher.routeMultiple(index, &req, 1)) {
+		if (patcher.routeMultiple(index, &req, 1, address, size)) {
 			SYSLOG("t2fixup", "Hooked ACMKernelUtils::getEOSDeviceType (id=%zu)", index);
 		} else {
 			auto err = patcher.getError();
@@ -69,7 +69,7 @@ void hookAcmSymbols(KernelPatcher &patcher, size_t index) {
 	if (!orgShouldJoinPMtreeOnSEPManager) {
 		KernelPatcher::RouteRequest req("__ZNK22AppleCredentialManager28shouldJoinPMtreeOnSEPManagerEv",
 		                                hookShouldJoinPMtreeOnSEPManager, orgShouldJoinPMtreeOnSEPManager);
-		if (patcher.routeMultiple(index, &req, 1)) {
+		if (patcher.routeMultiple(index, &req, 1, address, size)) {
 			SYSLOG("t2fixup", "Hooked AppleCredentialManager::shouldJoinPMtreeOnSEPManager (id=%zu)", index);
 		} else {
 			auto err = patcher.getError();

@@ -11,13 +11,23 @@ namespace {
 
 const char *kextPathACM =
 	"/System/Library/Extensions/AppleCredentialManager.kext/Contents/MacOS/AppleCredentialManager";
+const char *kextPathEfiNvram =
+	"/System/Library/Extensions/AppleEFIRuntime.kext/Contents/PlugIns/AppleEFINVRAM.kext/Contents/MacOS/AppleEFINVRAM";
 
 KernelPatcher::KextInfo kextList[] = {
 	{
 		"com.apple.driver.AppleCredentialManager",
 		&kextPathACM,
 		1,
-		{false, false, false, false, false, false},
+		{true, false, false, false, false, false},
+		{},
+		KernelPatcher::KextInfo::Unloaded
+	},
+	{
+		"com.apple.driver.AppleEFINVRAM",
+		&kextPathEfiNvram,
+		1,
+		{true, false, false, false, false, false},
 		{},
 		KernelPatcher::KextInfo::Unloaded
 	},
@@ -57,12 +67,16 @@ void onPatcherLoad(void *, KernelPatcher &patcher) {
 	processKernel(patcher);
 }
 
-void onKextLoad(void *, KernelPatcher &patcher, size_t index, mach_vm_address_t, size_t) {
-	if (getKernelVersion() < KernelVersion::Tahoe || t2fixup::state.isNativeSupported || t2fixup::state.noAcmFix)
+void onKextLoad(void *, KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
+	if (getKernelVersion() < KernelVersion::Tahoe || t2fixup::state.isNativeSupported ||
+	    index == KernelPatcher::KextInfo::Unloaded) {
 		return;
+	}
 
-	if (index == kextList[0].loadIndex)
-		t2fixup::hookAcmSymbols(patcher, index);
+	if (index == kextList[0].loadIndex && !t2fixup::state.noAcmFix)
+		t2fixup::hookAcmSymbols(patcher, index, address, size);
+	else if (index == kextList[1].loadIndex && !t2fixup::state.isDormant && !t2fixup::state.noApBoardFix)
+		t2fixup::hookEfiNvramSymbols(patcher, index, address, size);
 }
 
 void pluginStart() {

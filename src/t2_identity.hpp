@@ -9,6 +9,7 @@ void injectDeviceTreeProperties();
 void injectIOServiceProperties();
 bool installSysctlHooks(KernelPatcher &patcher);
 void installNvramHooks(KernelPatcher &patcher);
+void hookEfiNvramSymbols(KernelPatcher &patcher, size_t index, mach_vm_address_t address = 0, size_t size = 0);
 
 } // namespace t2fixup
 

@@ -31,16 +31,18 @@ constexpr uint32_t kNameiUsedvp = 0x00400000U;
 constexpr uint32_t kNameiContLookup = 0x00000002U;
 constexpr uint32_t kNameiResolveBeneath = 0x00004000U;
 
-// Verified against macOS 26.7.3 (XNU 25.6.0) _namei, _vnode_lookupat, and _vnode_open:
-//   +0x000: ni_dirp, +0x008: ni_segflg, +0x028: ni_vp,
-//   +0x030: ni_dvp (start directory when USEDVP is set),
+// Verified against macOS 26.7.3 (XNU 25.6.0 KDK) struct nameidata:
+//   +0x000: ni_dirp, +0x008: ni_segflg,
+//   +0x020: ni_usedvp (start directory when USEDVP is set),
+//   +0x028: ni_vp, +0x030: ni_dvp,
 //   +0x150: ni_cnd.cn_nameiop (LOOKUP = 0, OPMASK = 0x3),
 //   +0x154: ni_cnd.cn_flags (USEDVP = 0x00400000),
 //   +0x190: ni_flag (NAMEI_CONTLOOKUP = 0x2, NAMEI_RESOLVE_BENEATH = 0x4000).
 struct T2NameiData {
 	user_addr_t ni_dirp;
 	enum uio_seg ni_segflg;
-	uint8_t pad0_[0x28 - (sizeof(user_addr_t) + sizeof(enum uio_seg))];
+	uint8_t pad0_[0x20 - (sizeof(user_addr_t) + sizeof(enum uio_seg))];
+	vnode_t ni_usedvp;
 	vnode_t ni_vp;
 	vnode_t ni_dvp;
 	uint8_t pad1_[0x150 - (0x30 + sizeof(vnode_t))];
@@ -51,11 +53,23 @@ struct T2NameiData {
 };
 static_assert(offsetof(T2NameiData, ni_dirp) == 0x00, "T2NameiData::ni_dirp offset mismatch");
 static_assert(offsetof(T2NameiData, ni_segflg) == 0x08, "T2NameiData::ni_segflg offset mismatch");
+static_assert(offsetof(T2NameiData, ni_usedvp) == 0x20, "T2NameiData::ni_usedvp offset mismatch");
 static_assert(offsetof(T2NameiData, ni_vp) == 0x28, "T2NameiData::ni_vp offset mismatch");
 static_assert(offsetof(T2NameiData, ni_dvp) == 0x30, "T2NameiData::ni_dvp offset mismatch");
 static_assert(offsetof(T2NameiData, cn_nameiop) == 0x150, "T2NameiData::cn_nameiop offset mismatch");
 static_assert(offsetof(T2NameiData, cn_flags) == 0x154, "T2NameiData::cn_flags offset mismatch");
 static_assert(offsetof(T2NameiData, ni_flag) == 0x190, "T2NameiData::ni_flag offset mismatch");
+
+// macOS 26 expanded struct vnode_attr to 456 bytes (0x1c8), larger than older
+// MacKernelSDK headers (432 bytes / 0x1b0). Pad to 512 bytes for ABI safety.
+struct PaddedVnodeAttr {
+	union {
+		struct vnode_attr va;
+		uint8_t storage[512];
+	};
+};
+static_assert(sizeof(PaddedVnodeAttr) >= 512 && sizeof(PaddedVnodeAttr) >= sizeof(struct vnode_attr),
+              "PaddedVnodeAttr size insufficient for macOS 26 vnode_attr");
 
 struct ShadowSlot {
 	char sourcePath[kVfsPathMax];
@@ -321,7 +335,8 @@ __attribute__((noinline)) bool autoPatchBuildManifest(vnode_t vp, vfs_context_t 
 		return true;
 	}
 
-	struct vnode_attr va {};
+	PaddedVnodeAttr pva {};
+	struct vnode_attr &va = pva.va;
 	VATTR_INIT(&va);
 	VATTR_WANTED(&va, va_data_size);
 	VATTR_WANTED(&va, va_modify_time);
@@ -655,7 +670,7 @@ __attribute__((noinline)) int handleNameiIntercept(void *rawNdp, bool *didHandle
 		if (!isBuildManifestPatchProcess(procName))
 			return 0;
 
-		vnode_t startDvp = ((ndp->cn_flags & kNameiUsedvp) != 0) ? ndp->ni_dvp : nullptr;
+		vnode_t startDvp = ((ndp->cn_flags & kNameiUsedvp) != 0) ? ndp->ni_usedvp : nullptr;
 		const char *shadowPath = nullptr;
 		ensureManifestPatched(pathBuf, startDvp, vfs_context_current(), &shadowPath);
 		if (shadowPath) {

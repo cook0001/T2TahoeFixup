@@ -6,7 +6,7 @@
 
 namespace t2fixup {
 
-void hookAcmSymbols(KernelPatcher &patcher, size_t index);
+void hookAcmSymbols(KernelPatcher &patcher, size_t index, mach_vm_address_t address = 0, size_t size = 0);
 
 } // namespace t2fixup
 

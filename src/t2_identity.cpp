@@ -9,6 +9,7 @@
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSString.h>
+#include <libkern/c++/OSSymbol.h>
 #include <sys/proc.h>
 #include <sys/sysctl.h>
 #include <stdint.h>
@@ -20,13 +21,23 @@ namespace {
 
 using t_sysctlHandler = int (*)(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
 using t_copyPropertyWithGUIDAndName = OSObject *(*)(const void *self, const uint8_t *guid, const char *name);
+using t_efiNvramCopyProperty = OSObject *(*)(const void *self, const OSSymbol *aKey, bool bypassPermission);
 
 // Apple Secure Boot NVRAM GUID: 94B73556-2197-4702-82A8-3E1337DAFBFB
+// Apple Vendor NVRAM GUID:      4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14
 // Stored as RFC 4122 big-endian bytes matching XNU IODTNVRAM's uuid_parse().
 constexpr uint8_t kAppleSecureBootGuid[16] = {
 	0x94, 0xB7, 0x35, 0x56, 0x21, 0x97, 0x47, 0x02,
 	0x82, 0xA8, 0x3E, 0x13, 0x37, 0xDA, 0xFB, 0xFB
 };
+constexpr uint8_t kAppleVendorGuid[16] = {
+	0x4D, 0x1E, 0xDE, 0x05, 0x38, 0xC7, 0x4A, 0x6A,
+	0x9C, 0xC6, 0x4B, 0xCC, 0xA8, 0xB3, 0x8C, 0x14
+};
+
+constexpr int32_t kPolicyGateUnknown = 0;
+constexpr int32_t kPolicyGateAllowed = 1;
+constexpr int32_t kPolicyGateBlocked = 2;
 
 sysctl_oid *hwModelOid = nullptr;
 sysctl_oid *hwTargetOid = nullptr;
@@ -36,6 +47,16 @@ t_sysctlHandler orgHwGenericHandler = nullptr;
 t_sysctlHandler orgHwModelHandler = nullptr;
 t_sysctlHandler orgHwTargetHandler = nullptr;
 t_copyPropertyWithGUIDAndName orgCopyPropertyWithGUIDAndName = nullptr;
+t_efiNvramCopyProperty orgEfiNvramCopyProperty = nullptr;
+
+// Persistent kext-owned spoof objects so AppleEFINVRAM::getProperty() callers
+// (which immediately release() the object returned by copyProperty() and assume
+// the backing cache holds >= 1 reference) never observe a use-after-free.
+OSData *sSpoofApBoardData[5] {}; // slots 0..3 -> lengths 1..4, slot 4 -> length 8
+OSData *sSpoofModelData[2][2] {}; // [uppercase][hadTrailingNul]
+OSString *sSpoofModelString[2] {}; // [uppercase]
+const OSSymbol *sSecureBootPolicyKey = nullptr;
+int32_t sSecureBootPolicyGate = kPolicyGateUnknown;
 
 IONotifier *notifyHost = nullptr;
 IONotifier *notifyACM = nullptr;
@@ -253,14 +274,139 @@ Fn routeSysctlHandler(KernelPatcher &patcher, Fn targetHandler, Fn hookHandler) 
 	return reinterpret_cast<Fn>(orig);
 }
 
-__attribute__((noinline)) OSObject *copySpoofedApBoardId(const void *self, const uint8_t *guid, const char *name) {
-	char procName[64] {};
-	proc_selfname(procName, sizeof(procName));
-	procName[sizeof(procName) - 1] = '\0';
-	if (!isApBoardIdSpoofProcess(procName))
-		return orgCopyPropertyWithGUIDAndName(self, guid, name);
+template <typename T>
+T *publishCachedObject(T **slot, T *fresh) {
+	if (!fresh)
+		return nullptr;
+	T *expected = nullptr;
+	if (__atomic_compare_exchange_n(slot, &expected, fresh, false, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
+		return fresh;
+	fresh->release();
+	return expected;
+}
 
-	OSObject *orig = orgCopyPropertyWithGUIDAndName(self, guid, name);
+OSData *getCachedSpoofApBoardData(uint32_t targetBoardId, unsigned int outLen) {
+	size_t idx = 0;
+	if (outLen >= 1 && outLen <= sizeof(uint32_t))
+		idx = outLen - 1;
+	else if (outLen == sizeof(uint64_t))
+		idx = 4;
+	else
+		return nullptr;
+
+	if (OSData *cached = __atomic_load_n(&sSpoofApBoardData[idx], __ATOMIC_ACQUIRE))
+		return cached;
+
+	uint64_t leVal = targetBoardId;
+	return publishCachedObject(&sSpoofApBoardData[idx], OSData::withBytes(&leVal, outLen));
+}
+
+OSObject *getCachedSpoofModel(bool uppercase, bool isData, bool hadTrailingNul) {
+	size_t caseIdx = uppercase ? 1U : 0U;
+	if (isData) {
+		size_t nulIdx = hadTrailingNul ? 1U : 0U;
+		if (OSData *cached = __atomic_load_n(&sSpoofModelData[caseIdx][nulIdx], __ATOMIC_ACQUIRE))
+			return cached;
+	} else {
+		if (OSString *cached = __atomic_load_n(&sSpoofModelString[caseIdx], __ATOMIC_ACQUIRE))
+			return cached;
+	}
+
+	char modelBuf[sizeof(state.activeBridgeModel)] {};
+	size_t len = strlcpy(modelBuf, state.activeBridgeModel, sizeof(modelBuf));
+	if (len >= sizeof(modelBuf))
+		len = sizeof(modelBuf) - 1;
+	if (uppercase) {
+		for (size_t i = 0; i < len; ++i) {
+			if (modelBuf[i] >= 'a' && modelBuf[i] <= 'z')
+				modelBuf[i] = static_cast<char>(modelBuf[i] - ('a' - 'A'));
+		}
+	}
+
+	if (isData) {
+		size_t nulIdx = hadTrailingNul ? 1U : 0U;
+		unsigned int outLen = static_cast<unsigned int>(len + (hadTrailingNul ? 1U : 0U));
+		return publishCachedObject(&sSpoofModelData[caseIdx][nulIdx], OSData::withBytes(modelBuf, outLen));
+	}
+
+	return publishCachedObject(&sSpoofModelString[caseIdx], OSString::withCString(modelBuf));
+}
+
+const OSSymbol *getSecureBootPolicyKey() {
+	if (const OSSymbol *cached = __atomic_load_n(&sSecureBootPolicyKey, __ATOMIC_ACQUIRE))
+		return cached;
+	return publishCachedObject(
+		&sSecureBootPolicyKey,
+		OSSymbol::withCStringNoCopy("94B73556-2197-4702-82A8-3E1337DAFBFB:AppleSecureBootPolicy"));
+}
+
+bool publishSecureBootPolicyDecision(int32_t decision) {
+	int32_t expected = kPolicyGateUnknown;
+	return __atomic_compare_exchange_n(&sSecureBootPolicyGate, &expected, decision,
+	                                   false, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE);
+}
+
+// AppleImage4 only enables __img4_chip_ap_hybrid_relaxed (__property_relax_BORD ->
+// __chip_cryptex1_boot_x86_void) when AppleSecureBootPolicy == 0x00 (No Security).
+// Never return a mismatched ApBoardID/HardwareModel under Medium or Full Security.
+bool evaluateSecureBootPolicyObject(OSObject *policyObj) {
+	if (!policyObj) {
+		int32_t decision = state.isForced ? kPolicyGateAllowed : kPolicyGateBlocked;
+		if (publishSecureBootPolicyDecision(decision)) {
+			SYSLOG("t2fixup", "AppleSecureBootPolicy absent; NVRAM identity spoof %s",
+			       decision == kPolicyGateAllowed ? "allowed via -t2tahoeforce" : "disabled");
+		}
+		return __atomic_load_n(&sSecureBootPolicyGate, __ATOMIC_ACQUIRE) == kPolicyGateAllowed;
+	}
+
+	uint32_t policy = UINT32_MAX;
+	bool parsed = false;
+	if (auto *policyData = OSDynamicCast(OSData, policyObj)) {
+		unsigned int len = policyData->getLength();
+		if (len >= 1 && len <= sizeof(uint32_t)) {
+			policy = 0;
+			memcpy(&policy, policyData->getBytesNoCopy(), len);
+			parsed = true;
+		}
+	}
+	policyObj->release();
+
+	if (parsed && policy == 0U) {
+		if (publishSecureBootPolicyDecision(kPolicyGateAllowed))
+			SYSLOG("t2fixup", "AppleSecureBootPolicy=0x00 (No Security); NVRAM identity spoof active");
+		return __atomic_load_n(&sSecureBootPolicyGate, __ATOMIC_ACQUIRE) == kPolicyGateAllowed;
+	}
+
+	if (publishSecureBootPolicyDecision(kPolicyGateBlocked)) {
+		SYSLOG("t2fixup", "AppleSecureBootPolicy=0x%x (requires No Security 0x00); NVRAM identity spoof disabled",
+		       policy);
+	}
+	return __atomic_load_n(&sSecureBootPolicyGate, __ATOMIC_ACQUIRE) == kPolicyGateAllowed;
+}
+
+bool isEfiSecureBootPolicySafe(const void *self) {
+	int32_t gate = __atomic_load_n(&sSecureBootPolicyGate, __ATOMIC_ACQUIRE);
+	if (gate != kPolicyGateUnknown)
+		return gate == kPolicyGateAllowed;
+
+	const OSSymbol *policyKey = getSecureBootPolicyKey();
+	if (!policyKey || !orgEfiNvramCopyProperty)
+		return false;
+	return evaluateSecureBootPolicyObject(orgEfiNvramCopyProperty(self, policyKey, true));
+}
+
+bool isDtSecureBootPolicySafe(const void *self) {
+	int32_t gate = __atomic_load_n(&sSecureBootPolicyGate, __ATOMIC_ACQUIRE);
+	if (gate != kPolicyGateUnknown)
+		return gate == kPolicyGateAllowed;
+
+	if (!orgCopyPropertyWithGUIDAndName)
+		return false;
+	return evaluateSecureBootPolicyObject(
+		orgCopyPropertyWithGUIDAndName(self, kAppleSecureBootGuid, "AppleSecureBootPolicy"));
+}
+
+OSObject *spoofApBoardIdObject(OSObject *orig, const char *procName, const char *sourceTag) {
 	if (!orig)
 		return nullptr;
 
@@ -269,13 +415,13 @@ __attribute__((noinline)) OSObject *copySpoofedApBoardId(const void *self, const
 		return orig;
 
 	unsigned int origLen = origData->getLength();
-	if (origLen == 0 || origLen > sizeof(uint32_t))
+	if (origLen == 0 || (origLen > sizeof(uint32_t) && origLen != sizeof(uint64_t)))
 		return orig;
 
-	uint32_t realBoardId = 0;
+	uint64_t realBoardId = 0;
 	memcpy(&realBoardId, origData->getBytesNoCopy(), origLen);
 
-	if (!state.isForced && !isDroppedApBoardId(realBoardId))
+	if (!state.isForced && (realBoardId > UINT32_MAX || !isDroppedApBoardId(static_cast<uint32_t>(realBoardId))))
 		return orig;
 
 	uint32_t targetBoardId = resolveTargetApBoardId(state.activeBridgeModel);
@@ -286,14 +432,16 @@ __attribute__((noinline)) OSObject *copySpoofedApBoardId(const void *self, const
 	if (outLen < sizeof(uint32_t) && (targetBoardId >> (outLen * 8)) != 0)
 		outLen = sizeof(uint32_t);
 
-	OSData *spoofed = OSData::withBytes(&targetBoardId, outLen);
-	if (!spoofed)
+	OSData *cached = getCachedSpoofApBoardData(targetBoardId, outLen);
+	if (!cached)
 		return orig;
 
-	SYSLOG("t2fixup", "IODTNVRAM ApBoardID (%s): 0x%02x -> 0x%02x (%s, %u bytes)",
-	       procName, realBoardId, targetBoardId, state.activeBridgeModel, outLen);
+	SYSLOG("t2fixup", "%s ApBoardID (%s): 0x%02llx -> 0x%02x (%s, %u bytes)",
+	       sourceTag, procName, static_cast<unsigned long long>(realBoardId),
+	       targetBoardId, state.activeBridgeModel, outLen);
+	cached->retain();
 	orig->release();
-	return spoofed;
+	return cached;
 }
 
 bool equalsBridgeModelInsensitive(const char *a, size_t aLen, const char *b) {
@@ -307,14 +455,8 @@ bool equalsBridgeModelInsensitive(const char *a, size_t aLen, const char *b) {
 	return true;
 }
 
-__attribute__((noinline)) OSObject *copySpoofedHardwareModel(const void *self, const uint8_t *guid, const char *name) {
-	char procName[64] {};
-	proc_selfname(procName, sizeof(procName));
-	procName[sizeof(procName) - 1] = '\0';
-	if (!isApBoardIdSpoofProcess(procName))
-		return orgCopyPropertyWithGUIDAndName(self, guid, name);
-
-	OSObject *orig = orgCopyPropertyWithGUIDAndName(self, guid, name);
+OSObject *spoofHardwareModelObject(OSObject *orig, const char *procName, const char *sourceTag,
+                                   const char *varTag, bool uppercase) {
 	if (!orig)
 		return nullptr;
 
@@ -347,38 +489,81 @@ __attribute__((noinline)) OSObject *copySpoofedHardwareModel(const void *self, c
 	if (equalsBridgeModelInsensitive(realStr, realLen, state.activeBridgeModel))
 		return orig;
 
-	OSObject *spoofed = nullptr;
-	if (isData) {
-		unsigned int outLen = static_cast<unsigned int>(strlen(state.activeBridgeModel) + (hadTrailingNul ? 1 : 0));
-		spoofed = OSData::withBytes(state.activeBridgeModel, outLen);
-	} else {
-		spoofed = OSString::withCString(state.activeBridgeModel);
-	}
-	if (!spoofed)
+	OSObject *cached = getCachedSpoofModel(uppercase, isData, hadTrailingNul);
+	if (!cached)
 		return orig;
 
-	SYSLOG("t2fixup", "IODTNVRAM HardwareModel (%s): %.*s -> %s",
-	       procName, static_cast<int>(realLen), realStr, state.activeBridgeModel);
+	SYSLOG("t2fixup", "%s %s (%s): %.*s -> %s",
+	       sourceTag, varTag, procName, static_cast<int>(realLen), realStr, state.activeBridgeModel);
+	cached->retain();
 	orig->release();
-	return spoofed;
+	return cached;
+}
+
+__attribute__((noinline)) OSObject *copySpoofedDtNvramVar(const void *self, const uint8_t *guid,
+                                                          const char *name, SecureBootNvramVar var) {
+	char procName[64] {};
+	proc_selfname(procName, sizeof(procName));
+	procName[sizeof(procName) - 1] = '\0';
+	if (!isApBoardIdSpoofProcess(procName) || !isDtSecureBootPolicySafe(self))
+		return orgCopyPropertyWithGUIDAndName(self, guid, name);
+
+	OSObject *orig = orgCopyPropertyWithGUIDAndName(self, guid, name);
+	if (var == SecureBootNvramVar::ApBoardID)
+		return spoofApBoardIdObject(orig, procName, "IODTNVRAM");
+	if (var == SecureBootNvramVar::BridgeOSHardwareModel)
+		return spoofHardwareModelObject(orig, procName, "IODTNVRAM", "BridgeOSHardwareModel", true);
+	return spoofHardwareModelObject(orig, procName, "IODTNVRAM", "HardwareModel", false);
 }
 
 OSObject *hookCopyPropertyWithGUIDAndName(const void *self, const uint8_t *guid, const char *name) {
 	if (!orgCopyPropertyWithGUIDAndName)
 		return nullptr;
 
-	if (state.isDormant || state.isNativeSupported || state.noApBoardFix ||
-	    !guid || !name ||
-	    memcmp(guid, kAppleSecureBootGuid, sizeof(kAppleSecureBootGuid)) != 0) {
+	if (state.isDormant || state.isNativeSupported || state.noApBoardFix || !guid || !name)
 		return orgCopyPropertyWithGUIDAndName(self, guid, name);
+
+	if (memcmp(guid, kAppleSecureBootGuid, sizeof(kAppleSecureBootGuid)) == 0) {
+		if (strcmp(name, "ApBoardID") == 0)
+			return copySpoofedDtNvramVar(self, guid, name, SecureBootNvramVar::ApBoardID);
+		if (strcmp(name, "HardwareModel") == 0)
+			return copySpoofedDtNvramVar(self, guid, name, SecureBootNvramVar::HardwareModel);
+	} else if (memcmp(guid, kAppleVendorGuid, sizeof(kAppleVendorGuid)) == 0) {
+		if (strcmp(name, "BridgeOSHardwareModel") == 0)
+			return copySpoofedDtNvramVar(self, guid, name, SecureBootNvramVar::BridgeOSHardwareModel);
 	}
 
-	if (strcmp(name, "ApBoardID") == 0)
-		return copySpoofedApBoardId(self, guid, name);
-	if (strcmp(name, "HardwareModel") == 0)
-		return copySpoofedHardwareModel(self, guid, name);
-
 	return orgCopyPropertyWithGUIDAndName(self, guid, name);
+}
+
+__attribute__((noinline)) OSObject *copySpoofedEfiNvramVar(const void *self, const OSSymbol *aKey,
+                                                           bool bypassPermission, SecureBootNvramVar var) {
+	char procName[64] {};
+	proc_selfname(procName, sizeof(procName));
+	procName[sizeof(procName) - 1] = '\0';
+	if (!isApBoardIdSpoofProcess(procName) || !isEfiSecureBootPolicySafe(self))
+		return orgEfiNvramCopyProperty(self, aKey, bypassPermission);
+
+	OSObject *orig = orgEfiNvramCopyProperty(self, aKey, bypassPermission);
+	if (var == SecureBootNvramVar::ApBoardID)
+		return spoofApBoardIdObject(orig, procName, "AppleEFINVRAM");
+	if (var == SecureBootNvramVar::BridgeOSHardwareModel)
+		return spoofHardwareModelObject(orig, procName, "AppleEFINVRAM", "BridgeOSHardwareModel", true);
+	return spoofHardwareModelObject(orig, procName, "AppleEFINVRAM", "HardwareModel", false);
+}
+
+OSObject *hookEfiNvramCopyProperty(const void *self, const OSSymbol *aKey, bool bypassPermission) {
+	if (!orgEfiNvramCopyProperty)
+		return nullptr;
+
+	if (state.isDormant || state.isNativeSupported || state.noApBoardFix || !aKey)
+		return orgEfiNvramCopyProperty(self, aKey, bypassPermission);
+
+	SecureBootNvramVar var = classifySecureBootNvramKey(aKey->getCStringNoCopy());
+	if (var == SecureBootNvramVar::None)
+		return orgEfiNvramCopyProperty(self, aKey, bypassPermission);
+
+	return copySpoofedEfiNvramVar(self, aKey, bypassPermission, var);
 }
 
 } // namespace
@@ -414,23 +599,10 @@ void injectDeviceTreeProperties() {
 	updateRegistryPath("/chosen", bridgeData, boardData, boardSwaps, bridgeSwaps);
 	updateRegistryPath("/efi/platform", bridgeData, boardData, boardSwaps, bridgeSwaps);
 
+	// Never write to IODeviceTree:/options (AppleEFINVRAM): setProperty() persists
+	// unqualified keys under 7C436110-... into T2 NVRAM flash. Keep options only to
+	// exclude it from the recursive in-memory DeviceTree walk below.
 	IORegistryEntry *options = IORegistryEntry::fromPath("/options", gIODTPlane);
-	if (options) {
-		OSString *bridgeStr = OSString::withCString(state.activeBridgeModel);
-		OSString *boardStr = OSString::withCString(state.activeBoardId);
-		if (bridgeStr) {
-			if (options->setProperty("bridge-model", bridgeStr))
-				++bridgeSwaps;
-			if (options->setProperty("BridgeOSHardwareModel", bridgeStr))
-				++bridgeSwaps;
-			bridgeStr->release();
-		}
-		if (boardStr) {
-			if (options->setProperty("board-id", boardStr))
-				++bridgeSwaps;
-			boardStr->release();
-		}
-	}
 
 	if (IORegistryIterator *iter = IORegistryIterator::iterateOver(gIODTPlane, kIORegistryIterateRecursively)) {
 		while (IORegistryEntry *entry = OSDynamicCast(IORegistryEntry, iter->getNextObject())) {
@@ -477,6 +649,12 @@ void injectIOServiceProperties() {
 			const OSMetaClass *meta = entry->getMetaClass();
 			const char *className = meta ? meta->getClassName() : nullptr;
 			const char *entryName = entry->getName();
+
+			// Never call setProperty() on NVRAM nodes in IOService plane either.
+			if ((className && (strcmp(className, "AppleEFINVRAM") == 0 || strcmp(className, "IODTNVRAM") == 0)) ||
+			    (entryName && strcmp(entryName, "options") == 0)) {
+				continue;
+			}
 
 			bool hasBridgeProp = entry->getProperty("bridge-model") != nullptr ||
 			                     entry->getProperty("BridgeOSHardwareModel") != nullptr ||
@@ -547,11 +725,36 @@ bool installSysctlHooks(KernelPatcher &patcher) {
 	return true;
 }
 
+void hookEfiNvramSymbols(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
+	if (state.noApBoardFix || state.isNativeSupported || state.isDormant || orgEfiNvramCopyProperty)
+		return;
+
+	KernelPatcher::RouteRequest req(
+		"__ZNK13AppleEFINVRAM12copyPropertyEPK8OSSymbolb",
+		hookEfiNvramCopyProperty,
+		orgEfiNvramCopyProperty);
+	if (patcher.routeMultiple(index, &req, 1, address, size)) {
+		SYSLOG("t2fixup", "Hooked AppleEFINVRAM::copyProperty (id=%zu, target ApBoardID=0x%02x, HardwareModel=%s)",
+		       index, resolveTargetApBoardId(state.activeBridgeModel), state.activeBridgeModel);
+	} else {
+		auto err = patcher.getError();
+		if (index != KernelPatcher::KernelID) {
+			SYSLOG("t2fixup", "Failed to hook AppleEFINVRAM::copyProperty in kext (%d)", err);
+		}
+		patcher.clearError();
+		orgEfiNvramCopyProperty = nullptr;
+	}
+}
+
 void installNvramHooks(KernelPatcher &patcher) {
 	if (state.noApBoardFix) {
-		SYSLOG("t2fixup", "IODTNVRAM ApBoardID override disabled via -t2noapboardfix");
+		SYSLOG("t2fixup", "NVRAM ApBoardID override disabled via -t2noapboardfix");
 		return;
 	}
+
+	// On Intel Macs, IODeviceTree:/options is AppleEFINVRAM (com.apple.driver.AppleEFINVRAM),
+	// which overrides all copyProperty/getProperty variants and bypasses IODTNVRAM.
+	hookEfiNvramSymbols(patcher, KernelPatcher::KernelID);
 
 	KernelPatcher::RouteRequest req(
 		"__ZNK9IODTNVRAM27copyPropertyWithGUIDAndNameEPKhPKc",

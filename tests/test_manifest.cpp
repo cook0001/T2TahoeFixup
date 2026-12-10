@@ -342,6 +342,8 @@ void testApBoardIdPolicy() {
 	assert(t2fixup::isApBoardIdSpoofProcess("com.apple.MobileSoftwareUpdate.UpdateBrainService"));
 	assert(t2fixup::isApBoardIdSpoofProcess("com.apple.MobileSoftwareUpdate.U"));
 	assert(t2fixup::isApBoardIdSpoofProcess("com.apple.MobileSoftwareUpdate.C"));
+	assert(t2fixup::isApBoardIdSpoofProcess("com.apple.NRD.UpdateBrainService"));
+	assert(t2fixup::isApBoardIdSpoofProcess("com.apple.mobile.softwareupdated"));
 	assert(t2fixup::isApBoardIdSpoofProcess("com.apple.Mobile"));
 	assert(t2fixup::isApBoardIdSpoofProcess("UpdateBrainService"));
 	assert(t2fixup::isApBoardIdSpoofProcess("CryptegraftService"));
@@ -379,6 +381,7 @@ void testBuildManifestProcessPolicy() {
 	// Stage 2 MSU, installer, Cryptex, and personalization processes must be allowed.
 	assert(t2fixup::isBuildManifestPatchProcess("com.apple.MobileSoftwareUpdate.UpdateBrainService"));
 	assert(t2fixup::isBuildManifestPatchProcess("com.apple.MobileSoftwareUpdate.U"));
+	assert(t2fixup::isBuildManifestPatchProcess("com.apple.NRD.UpdateBrainService"));
 	assert(t2fixup::isBuildManifestPatchProcess("com.apple.Mobile"));
 	assert(t2fixup::isBuildManifestPatchProcess("UpdateBrainService"));
 	assert(t2fixup::isBuildManifestPatchProcess("CryptegraftService"));
@@ -424,6 +427,44 @@ void testBuildManifestProcessPolicy() {
 	assert(!t2fixup::isBuildManifestPatchProcess("efiupdater"));
 	assert(!t2fixup::isBuildManifestPatchProcess(""));
 	assert(!t2fixup::isBuildManifestPatchProcess(nullptr));
+}
+
+void testSecureBootNvramKeyClassification() {
+	using t2fixup::SecureBootNvramVar;
+	using t2fixup::classifySecureBootNvramKey;
+
+	// Uppercase, lowercase, and mixed-case Apple Secure Boot GUIDs.
+	assert(classifySecureBootNvramKey("94B73556-2197-4702-82A8-3E1337DAFBFB:ApBoardID") == SecureBootNvramVar::ApBoardID);
+	assert(classifySecureBootNvramKey("94b73556-2197-4702-82a8-3e1337dafbfb:ApBoardID") == SecureBootNvramVar::ApBoardID);
+	assert(classifySecureBootNvramKey("94B73556-2197-4702-82a8-3E1337dafbfb:HardwareModel") == SecureBootNvramVar::HardwareModel);
+	assert(classifySecureBootNvramKey("94B73556-2197-4702-82A8-3E1337DAFBFB:HardwareModel") == SecureBootNvramVar::HardwareModel);
+	assert(classifySecureBootNvramKey("4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14:BridgeOSHardwareModel") == SecureBootNvramVar::BridgeOSHardwareModel);
+	assert(classifySecureBootNvramKey("4d1ede05-38c7-4a6a-9cc6-4bcca8b38c14:BridgeOSHardwareModel") == SecureBootNvramVar::BridgeOSHardwareModel);
+
+	// Non-matching variables under the same GUIDs.
+	assert(classifySecureBootNvramKey("94B73556-2197-4702-82A8-3E1337DAFBFB:ApChipID") == SecureBootNvramVar::None);
+	assert(classifySecureBootNvramKey("94B73556-2197-4702-82A8-3E1337DAFBFB:ApECID") == SecureBootNvramVar::None);
+	assert(classifySecureBootNvramKey("94B73556-2197-4702-82A8-3E1337DAFBFB:AppleSecureBootPolicy") == SecureBootNvramVar::None);
+	assert(classifySecureBootNvramKey("94B73556-2197-4702-82A8-3E1337DAFBFB:ApBoardID2") == SecureBootNvramVar::None);
+	assert(classifySecureBootNvramKey("94B73556-2197-4702-82A8-3E1337DAFBFB:apboardid") == SecureBootNvramVar::None);
+	assert(classifySecureBootNvramKey("94B73556-2197-4702-82A8-3E1337DAFBFB:") == SecureBootNvramVar::None);
+	assert(classifySecureBootNvramKey("4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14:BackgroundColor") == SecureBootNvramVar::None);
+	assert(classifySecureBootNvramKey("4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14:bridgeoshardwaremodel") == SecureBootNvramVar::None);
+	assert(classifySecureBootNvramKey("4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14:ApBoardID") == SecureBootNvramVar::None);
+	assert(classifySecureBootNvramKey("94B73556-2197-4702-82A8-3E1337DAFBFB:BridgeOSHardwareModel") == SecureBootNvramVar::None);
+	assert(classifySecureBootNvramKey("4D") == SecureBootNvramVar::None);
+	assert(classifySecureBootNvramKey("4d1ede05-38c7-4a6a-9cc6-4bcca8b38c14") == SecureBootNvramVar::None);
+
+	// Unrelated GUIDs, missing colon, truncated, empty, and null inputs.
+	assert(classifySecureBootNvramKey("7C436110-AB2A-4BBB-A880-FE41995C9F82:boot-args") == SecureBootNvramVar::None);
+	assert(classifySecureBootNvramKey("94B73556-2197-4702-82A8-3E1337DAFBFA:ApBoardID") == SecureBootNvramVar::None);
+	assert(classifySecureBootNvramKey("94B73556-2197-4702-82A8-3E1337DAFBFB/ApBoardID") == SecureBootNvramVar::None);
+	assert(classifySecureBootNvramKey("94B73556-2197-4702-82A8-3E1337DAFBFB") == SecureBootNvramVar::None);
+	assert(classifySecureBootNvramKey("94") == SecureBootNvramVar::None);
+	assert(classifySecureBootNvramKey("9") == SecureBootNvramVar::None);
+	assert(classifySecureBootNvramKey("ApBoardID") == SecureBootNvramVar::None);
+	assert(classifySecureBootNvramKey("") == SecureBootNvramVar::None);
+	assert(classifySecureBootNvramKey(nullptr) == SecureBootNvramVar::None);
 }
 
 void testFileRoundTrip(const char *inPath, const char *outPath, bool expectAlreadyCovered) {
@@ -494,6 +535,7 @@ int main(int argc, char **argv) {
 	testMalformedInputs();
 	testApBoardIdPolicy();
 	testBuildManifestProcessPolicy();
+	testSecureBootNvramKeyClassification();
 	printf("All synthetic manifest tests passed.\n");
 
 	if (argc >= 3 && strcmp(argv[1], "--patch-file") == 0) {
