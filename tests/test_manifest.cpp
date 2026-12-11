@@ -523,6 +523,45 @@ void testFileRoundTrip(const char *inPath, const char *outPath, bool expectAlrea
 	hostFree(outBuf, outAlloc);
 }
 
+// Regression locks: these behaviors are already correct, but were not asserted.
+// Pinning them keeps a future refactor from silently loosening the span/length
+// matching or the output-buffer bounds.
+void testSpanAndBufferBoundaries() {
+	// resolveTargetApBoardId uses equal-length, case-insensitive span matching, so
+	// neither a strict prefix nor a longer string may match a table entry.
+	assert(t2fixup::resolveTargetApBoardId("j214") == t2fixup::kDefaultTargetApBoardId);
+	assert(t2fixup::resolveTargetApBoardId("j214kapx") == t2fixup::kDefaultTargetApBoardId);
+	// Case-insensitivity must hold for every entry, not only j214kap.
+	assert(t2fixup::resolveTargetApBoardId("X86LEGACYAP") == 0xF0);
+
+	// isDroppedBridgeModel honors the caller-supplied length independently of the
+	// string's own terminator: a 4-char span of "j174ap" is not the model "j174ap".
+	assert(!t2fixup::isDroppedBridgeModel("j174ap", 4));
+
+	// classifySecureBootNvramKey compares the variable name with strcmp (exact),
+	// so a strict prefix of a real variable name must not match.
+	assert(t2fixup::classifySecureBootNvramKey(
+	           "94B73556-2197-4702-82A8-3E1337DAFBFB:ApBoard") == t2fixup::SecureBootNvramVar::None);
+	assert(t2fixup::classifySecureBootNvramKey(
+	           "94B73556-2197-4702-82A8-3E1337DAFBFB:HardwareMode") == t2fixup::SecureBootNvramVar::None);
+
+	// formatShadowManifestPath bounds: "/private/tmp/BuildManifest_T2.plist" is 35
+	// chars, so a 36-byte buffer just fits and a 35-byte buffer must fail cleanly.
+	char shadowFit[36] {};
+	assert(t2fixup::formatShadowManifestPath("/private/tmp", 0, shadowFit, sizeof(shadowFit)));
+	assert(strcmp(shadowFit, "/private/tmp/BuildManifest_T2.plist") == 0);
+	char shadowShort[35] {};
+	assert(!t2fixup::formatShadowManifestPath("/private/tmp", 0, shadowShort, sizeof(shadowShort)));
+
+	// joinRelativeVfsPath bounds: "/a/b" is 4 chars, so it needs a 5-byte buffer;
+	// one byte short must fail rather than truncate or overflow.
+	char joinFit[5] {};
+	assert(t2fixup::joinRelativeVfsPath("/a", "b", joinFit, sizeof(joinFit)));
+	assert(strcmp(joinFit, "/a/b") == 0);
+	char joinShort[4] {};
+	assert(!t2fixup::joinRelativeVfsPath("/a", "b", joinShort, sizeof(joinShort)));
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -536,6 +575,7 @@ int main(int argc, char **argv) {
 	testApBoardIdPolicy();
 	testBuildManifestProcessPolicy();
 	testSecureBootNvramKeyClassification();
+	testSpanAndBufferBoundaries();
 	printf("All synthetic manifest tests passed.\n");
 
 	if (argc >= 3 && strcmp(argv[1], "--patch-file") == 0) {
