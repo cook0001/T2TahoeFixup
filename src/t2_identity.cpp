@@ -71,7 +71,7 @@ void updateRegistryPath(const char *path, OSData *bridgeData, OSData *boardData,
 		++bridgeSwaps;
 	if (entry->setProperty("BridgeOSHardwareModel", bridgeData))
 		++bridgeSwaps;
-	if (entry->setProperty("board-id", boardData))
+	if (state.spoofBoardId && entry->setProperty("board-id", boardData))
 		++boardSwaps;
 	entry->release();
 }
@@ -99,7 +99,7 @@ void applyIOServiceProperties(IORegistryEntry *entry) {
 		applyPropertyPreservingType(entry, "bridge-model", bridgeData, bridgeStr);
 		applyPropertyPreservingType(entry, "BridgeOSHardwareModel", bridgeData, bridgeStr);
 		applyPropertyPreservingType(entry, "target-type", bridgeData, bridgeStr);
-		if (entry->getProperty("board-id") != nullptr)
+		if (state.spoofBoardId && entry->getProperty("board-id") != nullptr)
 			applyPropertyPreservingType(entry, "board-id", boardData, boardStr);
 		entry->setProperty("DeviceClass", bridgeStr);
 	}
@@ -591,7 +591,7 @@ void injectDeviceTreeProperties() {
 			++bridgeSwaps;
 		if (root->setProperty("BridgeOSHardwareModel", bridgeData))
 			++bridgeSwaps;
-		if (root->setProperty("board-id", boardData))
+		if (state.spoofBoardId && root->setProperty("board-id", boardData))
 			++boardSwaps;
 	}
 
@@ -620,7 +620,7 @@ void injectDeviceTreeProperties() {
 					++bridgeSwaps;
 			}
 			if (entry->getProperty("board-id") != nullptr) {
-				if (entry->setProperty("board-id", boardData))
+				if (state.spoofBoardId && entry->setProperty("board-id", boardData))
 					++boardSwaps;
 				if (!hasBridgeModel && entry->setProperty("bridge-model", bridgeData))
 					++bridgeSwaps;

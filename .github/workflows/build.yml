@@ -48,7 +48,8 @@ jobs:
           BOOT_ARGS = [
               "-t2tahoefixupoff", "-t2off", "-t2tahoefixupdbg", "-t2dbg",
               "-t2tahoefixupbeta", "-t2beta", "-t2tahoeforce", "-t2tahoedormant",
-              "-t2noacmfix", "-t2noapboardfix", "-t2novfs", "-t2cspage",
+              "-t2acmfallback", "-t2noacmfix", "-t2spoofboard",
+              "-t2noapboardfix", "-t2novfs", "-t2cspage",
               "-liludbgall", "t2tahoe-bridge", "t2tahoe-board",
           ]
 
