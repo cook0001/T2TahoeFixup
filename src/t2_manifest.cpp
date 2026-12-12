@@ -800,6 +800,57 @@ constexpr const char *kBuildManifestPatchTargets[] = {
 	"Install macOS",
 };
 
+// Package / archive extractors excluded from VFS manifest path aliasing so
+// unpacking multi-model bundles (such as Safari downlevel Cryptex packages)
+// never aliases dropped-model paths onto the active spoofed target model.
+constexpr const char *kStage1UnarchiveTargets[] = {
+	"osinstallersetup",
+	"InstallAssistant",
+	"startosinstall",
+	"installer",
+	"installd",
+	"system_installd",
+	"shove",
+	"pkgutil",
+	"bsdtar",
+	"tar",
+	"ditto",
+	"softwareupdated",
+	"mobileassetd",
+	"package_script_",
+	"bom",
+	"ArchiveService",
+	"com.apple.Archiv",
+};
+
+constexpr const char *kStage2UpdateTargets[] = {
+	"UpdateBrain",
+	"com.apple.Mobile",
+	"Cryptegraft",
+	"cryptegraft",
+	"OSInstaller",
+	"OSISetup",
+	"bridgeosupdated",
+	"bridgeOSUpdate",
+	"mount_apfs",
+	"apfs_mount",
+	"bootinstalld",
+	"CleanupPrepare",
+	"ramrod",
+	"kernel_task",
+};
+
+bool containsAnySubstring(const char *haystack, const char *const *needles, size_t count) {
+	if (!haystack || haystack[0] == '\0')
+		return false;
+	size_t haystackLen = strlen(haystack);
+	for (size_t i = 0; i < count; ++i) {
+		if (findExact(haystack, haystackLen, needles[i], strlen(needles[i])) != nullptr)
+			return true;
+	}
+	return false;
+}
+
 bool matchesProcessTargetList(const char *procName, const char *const *targets, size_t count) {
 	if (!procName || procName[0] == '\0')
 		return false;
@@ -944,7 +995,21 @@ bool isBuildManifestPatchProcess(const char *procName) {
 	                                sizeof(kBuildManifestPatchTargets) / sizeof(kBuildManifestPatchTargets[0]));
 }
 
-bool isReadOnlyNameiOp(uint32_t cnNameiop, uint32_t niOp) {
+bool isStage1UnarchiveProcess(const char *procName) {
+	return containsAnySubstring(procName, kStage1UnarchiveTargets,
+	                            sizeof(kStage1UnarchiveTargets) / sizeof(kStage1UnarchiveTargets[0]));
+}
+
+bool isStage2UpdateProcess(const char *procName) {
+	return containsAnySubstring(procName, kStage2UpdateTargets,
+	                            sizeof(kStage2UpdateTargets) / sizeof(kStage2UpdateTargets[0]));
+}
+
+bool isVfsManifestAliasProcess(const char *procName) {
+	return !(isStage1UnarchiveProcess(procName) && !isStage2UpdateProcess(procName));
+}
+
+bool isReadOnlyManifestNameiOp(uint32_t cnNameiop, uint32_t niOp) {
 	if ((cnNameiop & kNameiOpMask) != kNameiOpLookup)
 		return false;
 
@@ -1026,5 +1091,4 @@ bool shouldRedirectWifiFirmwarePath(const char *path, char *outPath, size_t outS
 	outPath[kLocalWifiPrefixLen + suffixLen] = '\0';
 	return true;
 }
-
 } // namespace t2fixup
