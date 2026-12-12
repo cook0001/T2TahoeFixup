@@ -572,7 +572,10 @@ void testWifiFirmwareRedirectPolicy() {
 	assert(!t2fixup::isWifiFirmwareLoaderProcess(""));
 	assert(!t2fixup::isWifiFirmwareLoaderProcess(nullptr));
 
-	// Read-only namei op gate: LOOKUP + read-only ni_op allowlist only.
+	// Read-only namei op gate: LOOKUP + read-only ni_op allowlist only (XNU 25.6.0 enum path_operation).
+	static_assert(t2fixup::kPathOpOpen == 4U, "OP_OPEN must be 4");
+	static_assert(t2fixup::kPathOpAccess == 13U, "OP_ACCESS must be 13");
+	static_assert(t2fixup::kPathOpCopyfile == 19U, "OP_COPYFILE must be 19");
 	assert(t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, t2fixup::kPathOpLookup));
 	assert(t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, t2fixup::kPathOpOpen));
 	assert(t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, t2fixup::kPathOpAccess));
@@ -585,11 +588,14 @@ void testWifiFirmwareRedirectPolicy() {
 	assert(!t2fixup::isReadOnlyNameiOp(1U, t2fixup::kPathOpOpen));  // CREATE
 	assert(!t2fixup::isReadOnlyNameiOp(2U, t2fixup::kPathOpLookup)); // DELETE
 	assert(!t2fixup::isReadOnlyNameiOp(3U, t2fixup::kPathOpLookup)); // RENAME
+	assert(!t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, 3U));  // OP_STATFS
 	assert(!t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, 5U));  // OP_LINK
 	assert(!t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, 6U));  // OP_UNLINK
 	assert(!t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, 7U));  // OP_RENAME
+	assert(!t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, 12U)); // OP_SYMLINK
 	assert(!t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, 17U)); // OP_SETATTR
 	assert(!t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, 18U)); // OP_TRUNCATE
+	assert(!t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, 22U)); // OP_REVOKE
 	assert(!t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, 27U)); // OP_SETXATTR
 
 	// Valid BCM4355 and BCM4377b firmware/NVRAM/CLMB/TxCap and directory paths.
