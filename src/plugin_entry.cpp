@@ -79,7 +79,13 @@ void onKextLoad(void *, KernelPatcher &patcher, size_t index, mach_vm_address_t 
 		t2fixup::hookEfiNvramSymbols(patcher, index, address, size);
 }
 
+#ifndef T2_BUILD_TAG
+#define T2_BUILD_TAG "local"
+#endif
+
 void pluginStart() {
+	SYSLOG("t2fixup", "T2TahoeFixup %s (%s) starting", xStringify(MODULE_VERSION), T2_BUILD_TAG);
+
 	if (getKernelVersion() < KernelVersion::Tahoe)
 		return;
 

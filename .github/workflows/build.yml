@@ -3,8 +3,10 @@ name: Build T2TahoeFixup
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   workflow_dispatch:
 
 jobs:
@@ -13,12 +15,42 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Compute build version and check PR version freeze
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          IS_RELEASE_PR: ${{ contains(github.event.pull_request.labels.*.name, 'release') }}
+        run: |
+          set -euo pipefail
+          args=(--event "$EVENT_NAME" --github-env "$GITHUB_ENV")
+          if [ -n "$PR_NUMBER" ]; then
+            args+=(--pr-number "$PR_NUMBER")
+          fi
+          if [ -n "$BASE_SHA" ]; then
+            args+=(--base-ref "$BASE_SHA")
+          fi
+          if [ -n "$HEAD_SHA" ]; then
+            args+=(--head-sha "$HEAD_SHA")
+          fi
+          if [ "$IS_RELEASE_PR" = "true" ]; then
+            args+=(--release-pr)
+          fi
+          python3 .github/scripts/compute_build_version.py "${args[@]}"
 
       - name: Fetch MacKernelSDK and Lilu SDK
         run: make deps
 
       - name: Build and test Release and Debug kext bundles
-        run: make clean && make test && make all
+        run: |
+          make clean && make test && make all \
+            BUILD_VERSION="$BUILD_VERSION" \
+            BUILD_TAG="$BUILD_TAG" \
+            ARCHIVE_TAG="$ARCHIVE_TAG"
 
       - name: Verify built kext bundles
         run: |
@@ -35,13 +67,20 @@ jobs:
             nm -u "$bin" | grep -q "___stack_chk_guard"
           done
 
-          VERSION="$(awk -F':= *' '/^VERSION[[:space:]]*:=/ {print $2}' Makefile)"
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          ARCHIVE_STEM="T2TahoeFixup-${BUILD_VERSION}"
+          if [ -n "$ARCHIVE_TAG" ]; then
+            ARCHIVE_STEM="${ARCHIVE_STEM}-${ARCHIVE_TAG}"
+          fi
+          echo "ARTIFACT_NAME=$ARCHIVE_STEM" >> "$GITHUB_ENV"
 
-          python3 - "$VERSION" <<'PY'
-          import plistlib, re, struct, sys, zipfile
+          python3 - "$BUILD_VERSION" "$BUILD_TAG" "$ARCHIVE_STEM" <<'PY'
+          import ctypes, plistlib, re, struct, sys, zipfile
 
-          VERSION = sys.argv[1]
+          BUILD_VERSION, BUILD_TAG, ARCHIVE_STEM = sys.argv[1:4]
+
+          iokit = ctypes.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
+          iokit.OSKextParseVersionString.argtypes = [ctypes.c_char_p]
+          iokit.OSKextParseVersionString.restype = ctypes.c_int64
 
           BOARD_ID_RE = re.compile(r"^Mac-[0-9A-F]{16}$")
           BRIDGE_RE = re.compile(r"^j\d{3}[a-z]*ap$")
@@ -52,7 +91,7 @@ jobs:
               "-liludbgall", "t2tahoe-bridge", "t2tahoe-board",
           ]
 
-          def read_ptr_array(data, sym_name):
+          def parse_macho(data):
               magic, cputype, _, filetype, ncmds, _, _, _ = struct.unpack_from("<IiiIIIII", data, 0)
               assert magic == 0xFEEDFACF
               assert cputype == 0x01000007 and filetype == 11
@@ -77,8 +116,10 @@ jobs:
               for i in range(nsyms):
                   strx, _, _, _, val = struct.unpack_from("<IBBHQ", data, symoff + i * 16)
                   syms[cstr(stroff + strx)] = val
-              addr = syms[sym_name]
-              pos = foff(addr)
+              return foff, cstr, syms
+
+          def read_ptr_array(data, foff, cstr, syms, sym_name):
+              pos = foff(syms[sym_name])
               out = []
               while True:
                   ptr = struct.unpack_from("<Q", data, pos)[0]
@@ -88,29 +129,45 @@ jobs:
                   pos += 8
               return out
 
+          def read_kmod_version(data, foff, syms):
+              pos = foff(syms["_kmod_info"])
+              raw_ver = data[pos + 80 : pos + 144]
+              return raw_ver.split(b"\0", 1)[0].decode("latin1")
+
+          parsed_build = iokit.OSKextParseVersionString(BUILD_VERSION.encode("ascii"))
+          assert parsed_build != -1, f"OSKextParseVersionString rejected {BUILD_VERSION}"
+
           for cfg in ("Release", "Debug"):
-              with zipfile.ZipFile(f"build/T2TahoeFixup-{VERSION}-{cfg}.zip") as zf:
+              with zipfile.ZipFile(f"build/{ARCHIVE_STEM}-{cfg}.zip") as zf:
                   info = plistlib.loads(zf.read("T2TahoeFixup.kext/Contents/Info.plist"))
                   binary = zf.read("T2TahoeFixup.kext/Contents/MacOS/T2TahoeFixup")
               assert info["CFBundleIdentifier"] == "org.t2tahoefixup.T2TahoeFixup"
-              assert info["CFBundleVersion"] == VERSION
+              assert info["CFBundleVersion"] == BUILD_VERSION
+              assert info["CFBundleShortVersionString"] == BUILD_VERSION
+              assert info["T2TahoeFixupBuild"] == BUILD_TAG
+              compat_ver = iokit.OSKextParseVersionString(info["OSBundleCompatibleVersion"].encode("ascii"))
+              assert parsed_build >= compat_ver, f"{BUILD_VERSION} < OSBundleCompatibleVersion"
               assert "as.vit9696.Lilu" in info["OSBundleLibraries"]
-              ids = read_ptr_array(binary, "_kDroppedBoardIds")
-              models = read_ptr_array(binary, "_kDroppedBoardModels")
+              foff, cstr, syms = parse_macho(binary)
+              kmod_ver = read_kmod_version(binary, foff, syms)
+              assert kmod_ver == BUILD_VERSION, f"_kmod_info.version={kmod_ver} != {BUILD_VERSION}"
+              ids = read_ptr_array(binary, foff, cstr, syms, "_kDroppedBoardIds")
+              models = read_ptr_array(binary, foff, cstr, syms, "_kDroppedBoardModels")
               assert len(ids) == 10 and all(BOARD_ID_RE.match(x) for x in ids), ids
               assert len(models) == 10 and all(BRIDGE_RE.match(x) for x in models), models
               for arg in BOOT_ARGS:
                   needle = b"\0" + arg.encode() + b"\0"
                   assert needle in binary, f"missing boot-arg {arg}"
+              assert BUILD_TAG.encode("ascii") in binary, f"missing build tag {BUILD_TAG}"
               assert b"AppleImage4" not in binary and b"image4_trust" not in binary
               assert b"_vnode_lookupat" not in binary and b"_vnode_lookup\0" not in binary
-              print(f"{cfg}: verified OK ({len(ids)} board IDs, {len(models)} bridge models)")
+              print(f"{cfg}: verified OK (version={BUILD_VERSION}, build={BUILD_TAG}, {len(ids)} board IDs, {len(models)} bridge models)")
           PY
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: T2TahoeFixup-${{ env.VERSION }}
+          name: ${{ env.ARTIFACT_NAME }}
           path: |
-            build/T2TahoeFixup-*-Release.zip
-            build/T2TahoeFixup-*-Debug.zip
+            build/${{ env.ARTIFACT_NAME }}-Release.zip
+            build/${{ env.ARTIFACT_NAME }}-Debug.zip
