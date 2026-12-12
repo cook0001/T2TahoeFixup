@@ -562,6 +562,88 @@ void testSpanAndBufferBoundaries() {
 	assert(!t2fixup::joinRelativeVfsPath("/a", "b", joinShort, sizeof(joinShort)));
 }
 
+void testWifiFirmwareRedirectPolicy() {
+	// Process allowlist: exact wifiFirmwareLoader (and 16-char p_comm truncation) only.
+	assert(t2fixup::isWifiFirmwareLoaderProcess("wifiFirmwareLoader"));
+	assert(t2fixup::isWifiFirmwareLoaderProcess("wifiFirmwareLoad"));
+	assert(!t2fixup::isWifiFirmwareLoaderProcess("wifiFirmwareLoader2"));
+	assert(!t2fixup::isWifiFirmwareLoaderProcess("wifiFirmwareLoade"));
+	assert(!t2fixup::isWifiFirmwareLoaderProcess("airportd"));
+	assert(!t2fixup::isWifiFirmwareLoaderProcess(""));
+	assert(!t2fixup::isWifiFirmwareLoaderProcess(nullptr));
+
+	// Read-only namei op gate: LOOKUP + read-only ni_op allowlist only.
+	assert(t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, t2fixup::kPathOpLookup));
+	assert(t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, t2fixup::kPathOpOpen));
+	assert(t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, t2fixup::kPathOpAccess));
+	assert(t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, t2fixup::kPathOpReadlink));
+	assert(t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, t2fixup::kPathOpGetattr));
+	assert(t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, t2fixup::kPathOpCopyfile));
+	assert(t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, t2fixup::kPathOpGetxattr));
+	assert(t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, t2fixup::kPathOpListxattr));
+	assert(t2fixup::isReadOnlyNameiOp(0x100U | t2fixup::kNameiOpLookup, t2fixup::kPathOpOpen));
+	assert(!t2fixup::isReadOnlyNameiOp(1U, t2fixup::kPathOpOpen));  // CREATE
+	assert(!t2fixup::isReadOnlyNameiOp(2U, t2fixup::kPathOpLookup)); // DELETE
+	assert(!t2fixup::isReadOnlyNameiOp(3U, t2fixup::kPathOpLookup)); // RENAME
+	assert(!t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, 5U));  // OP_LINK
+	assert(!t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, 6U));  // OP_UNLINK
+	assert(!t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, 7U));  // OP_RENAME
+	assert(!t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, 17U)); // OP_SETATTR
+	assert(!t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, 18U)); // OP_TRUNCATE
+	assert(!t2fixup::isReadOnlyNameiOp(t2fixup::kNameiOpLookup, 27U)); // OP_SETXATTR
+
+	// Valid BCM4355 and BCM4377b firmware/NVRAM/CLMB/TxCap and directory paths.
+	char out[256] {};
+	assert(t2fixup::isWifiFirmwareRedirectCandidate("/usr/share/firmware/wifi/C-4355__s-B2/formosa.trx"));
+	assert(t2fixup::shouldRedirectWifiFirmwarePath(
+	    "/usr/share/firmware/wifi/C-4355__s-B2/formosa.trx", out, sizeof(out)));
+	assert(strcmp(out, "/usr/local/share/firmware/wifi/C-4355__s-B2/formosa.trx") == 0);
+
+	assert(t2fixup::isWifiFirmwareRedirectCandidate("/usr/share/firmware/wifi/C-4377__s-B3/formosa.clmb"));
+	assert(t2fixup::shouldRedirectWifiFirmwarePath(
+	    "/usr/share/firmware/wifi/C-4377__s-B3/formosa.clmb", out, sizeof(out)));
+	assert(strcmp(out, "/usr/local/share/firmware/wifi/C-4377__s-B3/formosa.clmb") == 0);
+
+	// Component stat during realpath() on the chip directory itself and redundant slashes.
+	assert(t2fixup::shouldRedirectWifiFirmwarePath(
+	    "/usr/share/firmware/wifi//C-4377__s-B3/", out, sizeof(out)));
+	assert(strcmp(out, "/usr/local/share/firmware/wifi/C-4377__s-B3") == 0);
+
+	// Already-redirected /usr/local paths must never re-match.
+	assert(!t2fixup::isWifiFirmwareRedirectCandidate("/usr/local/share/firmware/wifi/C-4355__s-B2/formosa.trx"));
+	assert(!t2fixup::shouldRedirectWifiFirmwarePath(
+	    "/usr/local/share/firmware/wifi/C-4355__s-B2/formosa.trx", out, sizeof(out)));
+
+	// Stock Tahoe chips (4364/4378/4387/4388) and PlatformConfig plists stay untouched.
+	assert(!t2fixup::isWifiFirmwareRedirectCandidate("/usr/share/firmware/wifi/C-4364__s-B2/ekans.trx"));
+	assert(!t2fixup::shouldRedirectWifiFirmwarePath(
+	    "/usr/share/firmware/wifi/C-4364__s-B2/ekans.trx", out, sizeof(out)));
+	assert(!t2fixup::isWifiFirmwareRedirectCandidate("/usr/share/firmware/wifi/formosa-PlatformConfig.plist"));
+	assert(!t2fixup::shouldRedirectWifiFirmwarePath(
+	    "/usr/share/firmware/wifi/formosa-PlatformConfig.plist", out, sizeof(out)));
+
+	// Traversal, relative paths, and unrelated parent dirs must be rejected.
+	assert(!t2fixup::shouldRedirectWifiFirmwarePath(
+	    "/usr/share/firmware/wifi/C-4355__s-B2/../../etc/passwd", out, sizeof(out)));
+	assert(!t2fixup::shouldRedirectWifiFirmwarePath(
+	    "/usr/share/firmware/wifi/C-4355__s-B2/..", out, sizeof(out)));
+	assert(!t2fixup::shouldRedirectWifiFirmwarePath(
+	    "/usr/share/firmware/wifi/C-4355__s-B2/./formosa.trx", out, sizeof(out)));
+	assert(!t2fixup::shouldRedirectWifiFirmwarePath(
+	    "usr/share/firmware/wifi/C-4355__s-B2/formosa.trx", out, sizeof(out)));
+	assert(!t2fixup::shouldRedirectWifiFirmwarePath(
+	    "/tmp/usr/share/firmware/wifi/C-4355__s-B2/formosa.trx", out, sizeof(out)));
+
+	// Output buffer exact boundary check.
+	constexpr const char kIn[] = "/usr/share/firmware/wifi/C-4355__s-B2/a.trx";
+	constexpr const char kExpected[] = "/usr/local/share/firmware/wifi/C-4355__s-B2/a.trx";
+	char exactFit[sizeof(kExpected)] {};
+	assert(t2fixup::shouldRedirectWifiFirmwarePath(kIn, exactFit, sizeof(exactFit)));
+	assert(strcmp(exactFit, kExpected) == 0);
+	char oneShort[sizeof(kExpected) - 1] {};
+	assert(!t2fixup::shouldRedirectWifiFirmwarePath(kIn, oneShort, sizeof(oneShort)));
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -576,6 +658,7 @@ int main(int argc, char **argv) {
 	testBuildManifestProcessPolicy();
 	testSecureBootNvramKeyClassification();
 	testSpanAndBufferBoundaries();
+	testWifiFirmwareRedirectPolicy();
 	printf("All synthetic manifest tests passed.\n");
 
 	if (argc >= 3 && strcmp(argv[1], "--patch-file") == 0) {

@@ -25,8 +25,6 @@ constexpr size_t kShadowSlotCount = 8;
 constexpr size_t kShadowPathMax = 128;
 constexpr size_t kPatchedCacheCount = 8;
 constexpr size_t kVfsPathMax = 1024;
-constexpr uint32_t kNameiOpLookup = 0U;
-constexpr uint32_t kNameiOpMask = 0x3U;
 constexpr uint32_t kNameiUsedvp = 0x00400000U;
 constexpr uint32_t kNameiContLookup = 0x00000002U;
 constexpr uint32_t kNameiResolveBeneath = 0x00004000U;
@@ -37,6 +35,7 @@ constexpr uint32_t kNameiResolveBeneath = 0x00004000U;
 //   +0x028: ni_vp, +0x030: ni_dvp,
 //   +0x150: ni_cnd.cn_nameiop (LOOKUP = 0, OPMASK = 0x3),
 //   +0x154: ni_cnd.cn_flags (USEDVP = 0x00400000),
+//   +0x18c: ni_op (OP_LOOKUP = 0, OP_OPEN = 3, OP_GETATTR = 16, ...),
 //   +0x190: ni_flag (NAMEI_CONTLOOKUP = 0x2, NAMEI_RESOLVE_BENEATH = 0x4000).
 struct T2NameiData {
 	user_addr_t ni_dirp;
@@ -48,7 +47,8 @@ struct T2NameiData {
 	uint8_t pad1_[0x150 - (0x30 + sizeof(vnode_t))];
 	uint32_t cn_nameiop;
 	uint32_t cn_flags;
-	uint8_t pad2_[0x190 - 0x158];
+	uint8_t pad2_[0x18c - 0x158];
+	uint32_t ni_op;
 	uint32_t ni_flag;
 };
 static_assert(offsetof(T2NameiData, ni_dirp) == 0x00, "T2NameiData::ni_dirp offset mismatch");
@@ -58,6 +58,7 @@ static_assert(offsetof(T2NameiData, ni_vp) == 0x28, "T2NameiData::ni_vp offset m
 static_assert(offsetof(T2NameiData, ni_dvp) == 0x30, "T2NameiData::ni_dvp offset mismatch");
 static_assert(offsetof(T2NameiData, cn_nameiop) == 0x150, "T2NameiData::cn_nameiop offset mismatch");
 static_assert(offsetof(T2NameiData, cn_flags) == 0x154, "T2NameiData::cn_flags offset mismatch");
+static_assert(offsetof(T2NameiData, ni_op) == 0x18c, "T2NameiData::ni_op offset mismatch");
 static_assert(offsetof(T2NameiData, ni_flag) == 0x190, "T2NameiData::ni_flag offset mismatch");
 
 // macOS 26 expanded struct vnode_attr to 456 bytes (0x1c8), larger than older
@@ -639,6 +640,16 @@ __attribute__((noinline)) int nameiAliasedPath(void *rawNdp, const char *pathBuf
 	return 0;
 }
 
+__attribute__((noinline)) int nameiRedirectWifiFirmware(void *rawNdp, const char *pathBuf, bool *didHandle) {
+	char redirectBuf[kVfsPathMax] {};
+	if (shouldRedirectWifiFirmwarePath(pathBuf, redirectBuf, sizeof(redirectBuf))) {
+		SYSLOG_COND(state.isDebug, "t2fixup", "namei: redirected wifi firmware %s -> %s", pathBuf, redirectBuf);
+		*didHandle = true;
+		return callNameiWithPath(rawNdp, redirectBuf);
+	}
+	return 0;
+}
+
 // Isolated stack frame so normal pass-through namei() calls pop pathBuf before orgNamei runs.
 __attribute__((noinline)) int handleNameiIntercept(void *rawNdp, bool *didHandle) {
 	auto *ndp = static_cast<T2NameiData *>(rawNdp);
@@ -652,6 +663,20 @@ __attribute__((noinline)) int handleNameiIntercept(void *rawNdp, bool *didHandle
 	}
 	if (copyErr != 0 || pathBuf[0] == '\0')
 		return 0;
+
+	bool isWifiFwPath = isWifiFirmwareRedirectCandidate(pathBuf);
+	if (isWifiFwPath) {
+		if (!isReadOnlyNameiOp(ndp->cn_nameiop, ndp->ni_op))
+			return 0;
+
+		char procName[64] {};
+		proc_selfname(procName, sizeof(procName));
+		procName[sizeof(procName) - 1] = '\0';
+		if (!isWifiFirmwareLoaderProcess(procName))
+			return 0;
+
+		return nameiRedirectWifiFirmware(rawNdp, pathBuf, didHandle);
+	}
 
 	bool isManifestPath = strstr(pathBuf, "BuildManifest.plist") != nullptr;
 	if (!isManifestPath && !isManifestCandidatePath(pathBuf))
