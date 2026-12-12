@@ -40,8 +40,7 @@ Genuine natively supported T2 Macs running their own board IDs remain dormant un
 - `-t2noacmfix`: Force `AppleCredentialManager` hooks off (overrides `-t2acmfallback`).
 - `-t2spoofboard`: Opt in to globally overwriting `board-id` in IODeviceTree/IOService (disabled by default so `X86PlatformPlugin`, `AGPM`, `TopCaseV2`, and `AppleMuxControl2` keep native chassis tables).
 - `-t2noapboardfix`: Disable the process-scoped `AppleEFINVRAM` / `IODTNVRAM` `ApBoardID` and `HardwareModel` overrides for MSU/Cryptex verification.
-- `-t2novfs`: Disable VFS manifest aliasing, `BuildManifest.plist` patching, and optional `-t2cspage` hooks.
-- `-t2cspage`: Opt in to runtime `OSInstaller` Stage 2 page patching during code signature validation.
+- `-t2novfs`: Disable VFS manifest aliasing and `BuildManifest.plist` patching.
 - `t2tahoe-bridge=<model>`: Override the target bridge model (default `j214kap`; `x86legacyap` / `0xF0` is also supported).
 - `t2tahoe-board=<board-id>`: Override the target board ID (default `Mac-5F9802EFE386AA28`).
 

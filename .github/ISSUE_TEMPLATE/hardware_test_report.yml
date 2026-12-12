@@ -40,7 +40,7 @@ body:
     id: result
     attributes:
       label: Result
-      description: Choose `PASS with workaround` if any opt-in fallback flag (`-t2acmfallback`, `-t2spoofboard`, `-t2cspage`, `-t2tahoeforce`) was required.
+      description: Choose `PASS with workaround` if any opt-in fallback flag (`-t2acmfallback`, `-t2spoofboard`, `-t2tahoeforce`) was required.
       options:
         - PASS
         - PASS with workaround

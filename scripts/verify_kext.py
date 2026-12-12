@@ -49,7 +49,6 @@ BOOT_ARGS = [
     "-t2spoofboard",
     "-t2noapboardfix",
     "-t2novfs",
-    "-t2cspage",
     "-liludbgall",
     "t2tahoe-bridge",
     "t2tahoe-board",
@@ -60,6 +59,8 @@ FORBIDDEN_STRINGS = [
     b"image4_trust",
     b"_vnode_lookupat",
     b"_vnode_lookup\0",
+    b"_cs_validate_page",
+    b"-t2cspage",
 ]
 
 # Allowed undefined kernel/Lilu/IOKit/libkern symbol prefixes and exact names.
@@ -128,10 +129,8 @@ ALLOWED_UNDEF_EXACT = {
     "_vn_rdwr",
     "_vnode_close",
     "_vnode_getattr",
-    "_vnode_getname",
     "_vnode_mount",
     "_vnode_open",
-    "_vnode_putname",
     "_vnode_setattr",
     "_vnode_vtype",
 }

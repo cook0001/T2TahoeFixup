@@ -228,7 +228,6 @@ HAS_T2_NO_ACM=0
 HAS_T2_SPOOF_BOARD=0
 HAS_T2_NO_APBOARD=0
 HAS_T2_NO_VFS=0
-HAS_T2_CSPAGE=0
 for tok in ${(z)BOOT_ARGS_RAW}; do
   case "$tok" in
     -t2tahoefixupoff|-t2off) HAS_T2_OFF=1; FILTERED_ARGS+=("$tok") ;;
@@ -239,7 +238,6 @@ for tok in ${(z)BOOT_ARGS_RAW}; do
     -t2spoofboard) HAS_T2_SPOOF_BOARD=1; FILTERED_ARGS+=("$tok") ;;
     -t2noapboardfix) HAS_T2_NO_APBOARD=1; FILTERED_ARGS+=("$tok") ;;
     -t2novfs) HAS_T2_NO_VFS=1; FILTERED_ARGS+=("$tok") ;;
-    -t2cspage) HAS_T2_CSPAGE=1; FILTERED_ARGS+=("$tok") ;;
     -t2*|t2tahoe-*|-lilu*|lilucpu=*|-v|keepsyms=*|debug=*|amfi=*|ipc_control_port_options=*)
       FILTERED_ARGS+=("$tok") ;;
   esac
@@ -462,7 +460,7 @@ for id in "${CHECK_IDS[@]}"; do
 done
 
 WORKAROUND_ACTIVE=0
-if [[ "$HAS_T2_ACM_FALLBACK" -eq 1 || "$HAS_T2_SPOOF_BOARD" -eq 1 || "$HAS_T2_CSPAGE" -eq 1 || "$HAS_T2_FORCE" -eq 1 ]]; then
+if [[ "$HAS_T2_ACM_FALLBACK" -eq 1 || "$HAS_T2_SPOOF_BOARD" -eq 1 || "$HAS_T2_FORCE" -eq 1 ]]; then
   WORKAROUND_ACTIVE=1
 fi
 

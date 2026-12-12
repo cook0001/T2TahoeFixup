@@ -46,7 +46,7 @@ Alongside the automated script, verify and note any regressions in:
 
 - Login password, Touch ID (where equipped), Keychain unlock, and FileVault unlock without `-t2acmfallback`.
 - Sleep/wake, idle power and fan behavior, laptop keyboard/trackpad, and GPU switching on dual-GPU models (`MacBookPro15,1`, `MacBookPro15,3`) without `-t2spoofboard`.
-- Any opt-in fallback flag required (`-t2acmfallback`, `-t2spoofboard`, or `-t2cspage`) if default boot or install fails; mark such reports `PASS with workaround`.
+- Any opt-in fallback flag required (`-t2acmfallback` or `-t2spoofboard`) if default boot or install fails; mark such reports `PASS with workaround`.
 - Optional Stage 1 / Stage 2 external-volume Tahoe install or point-release update, checking Cryptex/Splat verification and `BuildManifest.plist` handling.
 
 ## 4. Collect Redacted Diagnostics (Recommended on Any Failure or Workaround)
