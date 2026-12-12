@@ -1,20 +1,41 @@
 VERSION := 1.1.7
 PRODUCT := T2TahoeFixup
 LILU_VERSION := 1.7.2
+LILU_SHA256 := e95df95d82e8b151047abf359ecd9c853755c59293e19dfcc3907da8fbd8cf89
+MACKERNELSDK_COMMIT := 3f750085caa17ec3a7880f11c11bf4f48cd6a164
 HASHSTORE_TABLE_DIR ?= $(CURDIR)/wifi/T2WLANHashstore
 BUILD_VERSION ?= $(VERSION)
 BUILD_TAG ?= local
 ARCHIVE_TAG ?=
 ARCHIVE_STEM := $(PRODUCT)-$(BUILD_VERSION)$(if $(ARCHIVE_TAG),-$(ARCHIVE_TAG),)
 
+UNAME_S := $(shell uname -s)
 MACKERNELSDK := $(CURDIR)/MacKernelSDK
 LILU_RES := $(CURDIR)/Lilu.kext/Contents/Resources
-SDKROOT := $(shell xcrun --show-sdk-path)
 
-CC := xcrun clang
-CXX := xcrun clang++
-STRIP := xcrun strip
-CLANG_RT_KEXT := $(shell xcrun clang++ -print-resource-dir)/lib/darwin/libclang_rt.cc_kext.a
+ifeq ($(UNAME_S),Darwin)
+SDKROOT ?= $(shell xcrun --show-sdk-path)
+ifeq ($(origin CC),default)
+CC := $(shell xcrun --find clang)
+endif
+ifeq ($(origin CXX),default)
+CXX := $(shell xcrun --find clang++)
+endif
+STRIP ?= $(shell xcrun --find strip)
+CLANG_RT_KEXT ?= $(shell "$(CXX)" -print-resource-dir)/lib/darwin/libclang_rt.cc_kext.a
+HOST_CXX ?= $(CXX)
+HOST_SYSROOT_FLAGS := -isysroot "$(SDKROOT)"
+else
+ifeq ($(origin CC),default)
+CC := clang
+endif
+ifeq ($(origin CXX),default)
+CXX := clang++
+endif
+STRIP ?= strip
+HOST_CXX ?= $(CXX)
+HOST_SYSROOT_FLAGS :=
+endif
 
 COMMON_FLAGS := \
 	-arch x86_64 \
@@ -34,6 +55,8 @@ COMMON_FLAGS := \
 	-fno-common \
 	-fstack-protector-strong \
 	-Wall -Wextra -Werror=return-type
+
+KEXT_FRAME_FLAGS := -Wframe-larger-than=1536 -Werror=frame-larger-than
 
 CFLAGS := $(COMMON_FLAGS) -std=c11
 CXXFLAGS := $(COMMON_FLAGS) -std=c++17 -fapple-kext -fno-exceptions -fno-rtti -fno-threadsafe-statics
@@ -91,20 +114,20 @@ $$($(1)_OBJ_DIR)/kmod_info.o: $(VERSION_STAMP)
 
 $$($(1)_OBJ_DIR)/%.o: src/%.cpp
 	@mkdir -p $$(dir $$@)
-	$(CXX) $(CXXFLAGS) $$($(1)_FLAGS) -c $$< -o $$@
+	"$(CXX)" $(CXXFLAGS) $(KEXT_FRAME_FLAGS) $$($(1)_FLAGS) -c $$< -o $$@
 
 $$($(1)_OBJ_DIR)/%.o: src/%.c
 	@mkdir -p $$(dir $$@)
-	$(CC) $(CFLAGS) $$($(1)_FLAGS) -c $$< -o $$@
+	"$(CC)" $(CFLAGS) $(KEXT_FRAME_FLAGS) $$($(1)_FLAGS) -c $$< -o $$@
 
 $$($(1)_OBJ_DIR)/plugin_start.o: $(LILU_START_SRC)
 	@mkdir -p $$(dir $$@)
-	$(CXX) $(CXXFLAGS) $$($(1)_FLAGS) -c $$< -o $$@
+	"$(CXX)" $(CXXFLAGS) $$($(1)_FLAGS) -c $$< -o $$@
 
 $$($(1)_BIN): $$($(1)_OBJS)
 	@mkdir -p $$(dir $$@)
-	$(CXX) $(LDFLAGS) $$^ $(LDLIBS) -o $$@
-	$(if $(filter Release,$(1)),$(STRIP) -x $$@,)
+	"$(CXX)" $(LDFLAGS) $$^ $(LDLIBS) -o $$@
+	$(if $(filter Release,$(1)),"$(STRIP)" -x $$@,)
 
 $$($(1)_PLIST): Info.plist $(VERSION_STAMP)
 	@mkdir -p $$(dir $$@)
@@ -121,7 +144,7 @@ endef
 $(eval $(call BUILD_CONFIG,Release,-Os -DNDEBUG))
 $(eval $(call BUILD_CONFIG,Debug,-O0 -g -DDEBUG=1))
 
-.PHONY: all wifi test test-wifi deps clean
+.PHONY: all wifi test test-wifi analyze verify deps clean
 all: Release Debug wifi
 
 WIFI_BUILD_DIR := $(BUILD_DIR)/wifi
@@ -151,15 +174,15 @@ WIFI_COMMON_FLAGS := \
 
 $(WIFI_OBJ_DIR)/T2WLANHashstore.o: wifi/T2WLANHashstore/T2WLANHashstore.cpp wifi/T2WLANHashstore/IOImageLoaderDatastore.hpp $(HASHSTORE_TABLE_DIR)/hashstore_table.inc
 	@mkdir -p $(dir $@)
-	$(CXX) $(WIFI_COMMON_FLAGS) -std=c++17 -fapple-kext -fno-exceptions -fno-rtti -fno-threadsafe-statics -Os -DNDEBUG -c $< -o $@
+	"$(CXX)" $(WIFI_COMMON_FLAGS) $(KEXT_FRAME_FLAGS) -std=c++17 -fapple-kext -fno-exceptions -fno-rtti -fno-threadsafe-statics -Os -DNDEBUG -c $< -o $@
 
 $(WIFI_OBJ_DIR)/kmod_info.o: wifi/T2WLANHashstore/kmod_info.c $(VERSION_STAMP)
 	@mkdir -p $(dir $@)
-	$(CC) $(WIFI_COMMON_FLAGS) -std=c11 -Os -DNDEBUG -c $< -o $@
+	"$(CC)" $(WIFI_COMMON_FLAGS) $(KEXT_FRAME_FLAGS) -std=c11 -Os -DNDEBUG -c $< -o $@
 
 $(WIFI_HASHSTORE_BIN): $(WIFI_OBJ_DIR)/T2WLANHashstore.o $(WIFI_OBJ_DIR)/kmod_info.o
 	@mkdir -p $(dir $@)
-	$(CXX) $(LDFLAGS) $^ $(LDLIBS) -o $@
+	"$(CXX)" $(LDFLAGS) $^ $(LDLIBS) -o $@
 
 $(WIFI_HASHSTORE_PLIST): wifi/T2WLANHashstore/Info.plist $(VERSION_STAMP)
 	@mkdir -p $(dir $@)
@@ -181,7 +204,7 @@ wifi: $(WIFI_INJECTOR_ZIP) $(WIFI_HASHSTORE_ZIP)
 
 test:
 	@mkdir -p $(BUILD_DIR)/test
-	$(CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Werror -I$(CURDIR)/src src/t2_manifest.cpp tests/test_manifest.cpp -o $(BUILD_DIR)/test/test_manifest
+	"$(HOST_CXX)" $(HOST_SYSROOT_FLAGS) -std=c++17 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Werror -I$(CURDIR)/src src/t2_manifest.cpp tests/test_manifest.cpp -o $(BUILD_DIR)/test/test_manifest
 	$(BUILD_DIR)/test/test_manifest
 	python3 -m unittest tests/test_build_version.py
 
@@ -191,16 +214,50 @@ test-wifi: wifi
 		--injector-kext $(WIFI_INJECTOR_KEXT) \
 		$$(ls /Library/Developer/KDKs/*/System/Library/Extensions/IOImageLoader.kext/Contents/MacOS/IOImageLoader 2>/dev/null | tail -n 1 | sed 's/^/--ioimageloader-bin /')
 
+analyze:
+	@for f in $(CXX_SRCS); do \
+		echo "Analyzing $$f"; \
+		"$(CXX)" --analyze -Xanalyzer -analyzer-output=text -Xanalyzer -analyzer-werror $(CXXFLAGS) -Os -DNDEBUG "$$f" || exit 1; \
+	done
+	@for f in $(C_SRCS); do \
+		echo "Analyzing $$f"; \
+		"$(CC)" --analyze -Xanalyzer -analyzer-output=text -Xanalyzer -analyzer-werror $(CFLAGS) -Os -DNDEBUG "$$f" || exit 1; \
+	done
+	@echo "Analyzing wifi/T2WLANHashstore/T2WLANHashstore.cpp"
+	"$(CXX)" --analyze -Xanalyzer -analyzer-output=text -Xanalyzer -analyzer-werror $(WIFI_COMMON_FLAGS) -std=c++17 -fapple-kext -fno-exceptions -fno-rtti -fno-threadsafe-statics -Os -DNDEBUG wifi/T2WLANHashstore/T2WLANHashstore.cpp
+	@echo "Analyzing wifi/T2WLANHashstore/kmod_info.c"
+	"$(CC)" --analyze -Xanalyzer -analyzer-output=text -Xanalyzer -analyzer-werror $(WIFI_COMMON_FLAGS) -std=c11 -Os -DNDEBUG wifi/T2WLANHashstore/kmod_info.c
+	@echo "Analyzing tests/test_manifest.cpp"
+	"$(HOST_CXX)" $(HOST_SYSROOT_FLAGS) --analyze -Xanalyzer -analyzer-output=text -Xanalyzer -analyzer-werror -std=c++17 -Wall -Wextra -I$(CURDIR)/src tests/test_manifest.cpp
+	@echo "Analyzing tests/fuzz_manifest.cpp"
+	"$(HOST_CXX)" $(HOST_SYSROOT_FLAGS) --analyze -Xanalyzer -analyzer-output=text -Xanalyzer -analyzer-werror -std=c++17 -Wall -Wextra -DT2_FUZZ_STANDALONE -I$(CURDIR)/src tests/fuzz_manifest.cpp
+
+verify:
+	python3 scripts/verify_kext.py \
+		--extra-asset $(WIFI_INJECTOR_ZIP) \
+		--extra-asset $(WIFI_HASHSTORE_ZIP)
+
 deps:
 	@if [ ! -d "$(MACKERNELSDK)" ]; then \
-		git clone --depth 1 https://github.com/acidanthera/MacKernelSDK.git "$(MACKERNELSDK)"; \
+		if [ -n "$(MACKERNELSDK_COMMIT)" ]; then \
+			mkdir -p "$(MACKERNELSDK)"; \
+			git -C "$(MACKERNELSDK)" init -q; \
+			git -C "$(MACKERNELSDK)" remote add origin https://github.com/acidanthera/MacKernelSDK.git; \
+			git -C "$(MACKERNELSDK)" fetch --depth 1 origin "$(MACKERNELSDK_COMMIT)"; \
+			git -C "$(MACKERNELSDK)" checkout -q FETCH_HEAD; \
+		else \
+			git clone --depth 1 https://github.com/acidanthera/MacKernelSDK.git "$(MACKERNELSDK)"; \
+		fi; \
 	fi
 	@if [ ! -d "$(CURDIR)/Lilu.kext" ]; then \
 		tmpdir=$$(mktemp -d); \
+		trap 'rm -rf "$$tmpdir"' EXIT; \
 		curl -fsSL -o "$$tmpdir/Lilu.zip" "https://github.com/acidanthera/Lilu/releases/download/$(LILU_VERSION)/Lilu-$(LILU_VERSION)-DEBUG.zip"; \
+		if [ -n "$(LILU_SHA256)" ]; then \
+			echo "$(LILU_SHA256)  $$tmpdir/Lilu.zip" | shasum -a 256 -c -; \
+		fi; \
 		unzip -q "$$tmpdir/Lilu.zip" 'Lilu.kext/*' -d "$$tmpdir"; \
 		mv "$$tmpdir/Lilu.kext" "$(CURDIR)/Lilu.kext"; \
-		rm -rf "$$tmpdir"; \
 	fi
 
 clean:

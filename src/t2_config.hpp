@@ -26,6 +26,7 @@ struct T2State {
 	bool noAcmFix;
 	bool noApBoardFix;
 	bool noVfsFix;
+	bool spoofBoardId;
 	bool noBtCoexFix;
 };
 

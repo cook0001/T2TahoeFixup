@@ -39,17 +39,18 @@ extern "C" EXPORT const char *const kDroppedBoardModels[] = {
 namespace t2fixup {
 
 T2State state {
-	"j214kap",
-	"Mac-5F9802EFE386AA28",
-	false,
-	false,
-	false,
-	false,
-	false,
-	false,
-	false,
-	false,
-	false
+	"j214kap",              // activeBridgeModel
+	"Mac-5F9802EFE386AA28", // activeBoardId
+	false,                  // isDebug
+	false,                  // isForced
+	false,                  // isDormant
+	false,                  // isNativeSupported
+	false,                  // isDroppedWifiModel
+	true,                   // noAcmFix
+	false,                  // noApBoardFix
+	false,                  // noVfsFix
+	false,                  // spoofBoardId
+	false                   // noBtCoexFix
 };
 
 namespace {
@@ -176,9 +177,11 @@ void readBootArguments() {
 	                hasBootFlag("-t2dbg") || hasBootFlag("-liludbgall");
 	state.isForced = hasBootFlag("-t2tahoeforce");
 	state.isDormant = hasBootFlag("-t2tahoedormant");
-	state.noAcmFix = hasBootFlag("-t2noacmfix");
+	// Keep real hardware SEP/ACM active by default; opt in to software fallback via -t2acmfallback.
+	state.noAcmFix = !hasBootFlag("-t2acmfallback") || hasBootFlag("-t2noacmfix");
 	state.noApBoardFix = hasBootFlag("-t2noapboardfix");
 	state.noVfsFix = hasBootFlag("-t2novfs");
+	state.spoofBoardId = hasBootFlag("-t2spoofboard");
 	state.noBtCoexFix = hasBootFlag("-t2nobtcoexfix");
 
 	char bridgeBuf[sizeof(state.activeBridgeModel)] {};
@@ -202,9 +205,9 @@ void readBootArguments() {
 	else if (state.isForced)
 		SYSLOG("t2fixup", "Active mode forced via -t2tahoeforce boot-arg");
 
-	SYSLOG_COND(state.isDebug, "t2fixup", "Configuration: Bridge=%s Board=%s Forced=%d NoBtCoexFix=%d",
-	            state.activeBridgeModel, state.activeBoardId,
-	            state.isForced ? 1 : 0, state.noBtCoexFix ? 1 : 0);
+	SYSLOG_COND(state.isDebug, "t2fixup", "Configuration: Bridge=%s Board=%s Forced=%d AcmFallback=%d SpoofBoardId=%d NoBtCoexFix=%d",
+	            state.activeBridgeModel, state.activeBoardId, state.isForced ? 1 : 0,
+	            state.noAcmFix ? 0 : 1, state.spoofBoardId ? 1 : 0, state.noBtCoexFix ? 1 : 0);
 }
 
 void checkNativeSupport() {
