@@ -48,6 +48,8 @@ T2State state {
 	false,
 	false,
 	false,
+	false,
+	false,
 	false
 };
 
@@ -157,12 +159,14 @@ bool iequalsN(const char *a, const char *b, size_t n) {
 	return true;
 }
 
-bool hasDroppedT2FirmwareIdentity() {
+void inspectT2FirmwareIdentity(bool &outDroppedT2, bool &outDroppedWifi) {
+	outDroppedT2 = false;
+	outDroppedWifi = false;
+
 	IORegistryEntry *options = IORegistryEntry::fromPath("/options", gIODTPlane);
 	if (!options)
-		return false;
+		return;
 
-	bool dropped = false;
 	if (OSObject *apBoardObj = options->copyProperty("94B73556-2197-4702-82A8-3E1337DAFBFB:ApBoardID")) {
 		if (auto *apBoardData = OSDynamicCast(OSData, apBoardObj)) {
 			unsigned int len = apBoardData->getLength();
@@ -170,15 +174,17 @@ bool hasDroppedT2FirmwareIdentity() {
 				uint32_t boardId = 0;
 				memcpy(&boardId, apBoardData->getBytesNoCopy(), len);
 				if (isDroppedApBoardId(boardId)) {
-					SYSLOG("t2fixup", "Dropped T2 firmware ApBoardID 0x%02x detected; staying active", boardId);
-					dropped = true;
+					outDroppedT2 = true;
+					outDroppedWifi = isDroppedWifiApBoardId(boardId);
+					SYSLOG("t2fixup", "Dropped T2 firmware ApBoardID 0x%02x detected%s; staying active",
+					       boardId, outDroppedWifi ? " (dropped Wi-Fi model)" : "");
 				}
 			}
 		}
 		apBoardObj->release();
 	}
 
-	if (!dropped) {
+	if (!outDroppedT2) {
 		if (OSObject *hwModelObj = options->copyProperty("94B73556-2197-4702-82A8-3E1337DAFBFB:HardwareModel")) {
 			const char *bytes = nullptr;
 			size_t len = 0;
@@ -190,19 +196,19 @@ bool hasDroppedT2FirmwareIdentity() {
 				len = hwStr->getLength();
 			}
 			if (bytes && len > 0 && isDroppedBridgeModel(bytes, len)) {
+				outDroppedT2 = true;
+				outDroppedWifi = isDroppedWifiBridgeModel(bytes, len);
 				size_t printLen = len;
 				while (printLen > 0 && bytes[printLen - 1] == '\0')
 					--printLen;
-				SYSLOG("t2fixup", "Dropped T2 firmware HardwareModel %.*s detected; staying active",
-				       static_cast<int>(printLen), bytes);
-				dropped = true;
+				SYSLOG("t2fixup", "Dropped T2 firmware HardwareModel %.*s detected%s; staying active",
+				       static_cast<int>(printLen), bytes, outDroppedWifi ? " (dropped Wi-Fi model)" : "");
 			}
 			hwModelObj->release();
 		}
 	}
 
 	options->release();
-	return dropped;
 }
 
 } // namespace
@@ -217,6 +223,7 @@ void readBootArguments() {
 	state.noAcmFix = hasBootFlag("-t2noacmfix");
 	state.noApBoardFix = hasBootFlag("-t2noapboardfix");
 	state.noVfsFix = hasBootFlag("-t2novfs");
+	state.noBtCoexFix = hasBootFlag("-t2nobtcoexfix");
 	state.enableCsPage = hasBootFlag("-t2cspage");
 
 	char bridgeBuf[sizeof(state.activeBridgeModel)] {};
@@ -240,18 +247,27 @@ void readBootArguments() {
 	else if (state.isForced)
 		SYSLOG("t2fixup", "Active mode forced via -t2tahoeforce boot-arg");
 
-	SYSLOG_COND(state.isDebug, "t2fixup", "Configuration: Bridge=%s Board=%s Forced=%d",
-	            state.activeBridgeModel, state.activeBoardId, state.isForced ? 1 : 0);
+	SYSLOG_COND(state.isDebug, "t2fixup", "Configuration: Bridge=%s Board=%s Forced=%d NoBtCoexFix=%d",
+	            state.activeBridgeModel, state.activeBoardId,
+	            state.isForced ? 1 : 0, state.noBtCoexFix ? 1 : 0);
 }
 
 void checkNativeSupport() {
 	state.isNativeSupported = false;
-	if (state.isForced || !gIODTPlane)
+	state.isDroppedWifiModel = false;
+	if (!gIODTPlane)
 		return;
 
 	// T2 firmware protects Apple Secure Boot NVRAM variables from OpenCore SetVariable
 	// overrides, so check them first before trusting spoofable SMBIOS model/board-id.
-	if (hasDroppedT2FirmwareIdentity())
+	// Detect dropped-Wi-Fi models before any -t2tahoeforce return and before
+	// injectDeviceTreeProperties() rewrites IODeviceTree:/board-id.
+	bool droppedT2 = false;
+	bool droppedWifi = false;
+	inspectT2FirmwareIdentity(droppedT2, droppedWifi);
+	if (droppedWifi)
+		state.isDroppedWifiModel = true;
+	if (droppedT2)
 		return;
 
 	IORegistryEntry *root = IORegistryEntry::fromPath("/", gIODTPlane);
@@ -261,16 +277,26 @@ void checkNativeSupport() {
 	auto *modelData = OSDynamicCast(OSData, root->getProperty("model"));
 	auto *boardData = OSDynamicCast(OSData, root->getProperty("board-id"));
 
+	const char *boardStr = "";
+	size_t boardLen = 0;
+	if (boardData && boardData->getLength() > 0) {
+		boardStr = static_cast<const char *>(boardData->getBytesNoCopy());
+		boardLen = strnlen(boardStr, boardData->getLength());
+		if (isDroppedWifiBoardId(boardStr, boardLen)) {
+			state.isDroppedWifiModel = true;
+			SYSLOG("t2fixup", "Dropped Wi-Fi board-id %.*s detected",
+			       static_cast<int>(boardLen), boardStr);
+		}
+	}
+
+	if (state.isForced) {
+		root->release();
+		return;
+	}
+
 	if (modelData && modelData->getLength() > 0) {
 		const char *modelStr = static_cast<const char *>(modelData->getBytesNoCopy());
 		size_t modelLen = strnlen(modelStr, modelData->getLength());
-
-		const char *boardStr = "";
-		size_t boardLen = 0;
-		if (boardData && boardData->getLength() > 0) {
-			boardStr = static_cast<const char *>(boardData->getBytesNoCopy());
-			boardLen = strnlen(boardStr, boardData->getLength());
-		}
 
 		for (const auto &native : kNativeTahoeModels) {
 			size_t nModelLen = strlen(native.model);

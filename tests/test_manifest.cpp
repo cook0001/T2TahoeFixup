@@ -650,6 +650,71 @@ void testWifiFirmwareRedirectPolicy() {
 	assert(!t2fixup::shouldRedirectWifiFirmwarePath(kIn, oneShort, sizeof(oneShort)));
 }
 
+void testDroppedWifiModelPolicy() {
+	// Exactly the 5 dropped-Wi-Fi T2 models (BCM4355 + BCM4377b) must match.
+	constexpr uint32_t kDroppedWifiApIds[] = { 0x17, 0x37, 0x18, 0x3B, 0x3F };
+	for (uint32_t id : kDroppedWifiApIds)
+		assert(t2fixup::isDroppedWifiApBoardId(id));
+
+	// Stock-Wi-Fi dropped T2 models (BCM4364) and native Tahoe models must NOT match.
+	constexpr uint32_t kNonDroppedWifiApIds[] = {
+		0x07, 0x0A, 0x0B, 0x0C, 0x0E,
+		0x00, 0x0F, 0x1E, 0x22, 0x23, 0x38, 0x3A, 0x3E, 0xF0, 0xFF,
+	};
+	for (uint32_t id : kNonDroppedWifiApIds)
+		assert(!t2fixup::isDroppedWifiApBoardId(id));
+
+	constexpr const char *kDroppedWifiBridges[] = {
+		"j140kap", "j140aap", "j213ap", "j223ap", "j230kap",
+	};
+	for (const char *m : kDroppedWifiBridges) {
+		assert(t2fixup::isDroppedWifiBridgeModel(m, strlen(m)));
+		assert(t2fixup::isDroppedWifiBridgeModel(m, strlen(m) + 1));
+	}
+	assert(t2fixup::isDroppedWifiBridgeModel("J140AAP\0\0", 9));
+	assert(t2fixup::isDroppedWifiBridgeModel("J213AP", 6));
+	assert(!t2fixup::isDroppedWifiBridgeModel("j140aap", 4)); // truncated span
+
+	constexpr const char *kNonDroppedWifiBridges[] = {
+		"j680ap", "j137ap", "j132ap", "j174ap", "j780ap",
+		"j152fap", "j160ap", "j185ap", "j185fap", "j214ap", "j214kap", "j215ap",
+		"x86legacyap", "", "j140aapx",
+	};
+	for (const char *m : kNonDroppedWifiBridges)
+		assert(!t2fixup::isDroppedWifiBridgeModel(m, strlen(m)));
+	assert(!t2fixup::isDroppedWifiBridgeModel("\0\0", 2));
+	assert(!t2fixup::isDroppedWifiBridgeModel(nullptr, 0));
+
+	constexpr const char *kDroppedWifiBoardIds[] = {
+		"Mac-827FAC58A8FDFA22", // MacBookAir8,1
+		"Mac-226CB3C6A851A671", // MacBookAir8,2
+		"Mac-53FDB3D8DB8CA971", // MacBookPro15,4
+		"Mac-E7203C0F68AA0004", // MacBookPro16,3
+		"Mac-0CFF9C7C2B63DF8D", // MacBookAir9,1
+	};
+	for (const char *b : kDroppedWifiBoardIds) {
+		assert(t2fixup::isDroppedWifiBoardId(b, strlen(b)));
+		assert(t2fixup::isDroppedWifiBoardId(b, strlen(b) + 1));
+	}
+	assert(t2fixup::isDroppedWifiBoardId("mac-226cb3c6a851a671\0", 21));
+	assert(!t2fixup::isDroppedWifiBoardId("Mac-226CB3C6A851A671", 10));
+
+	constexpr const char *kNonDroppedWifiBoardIds[] = {
+		"Mac-937A206F2EE63C01", // MacBookPro15,1
+		"Mac-827FB448E656EC26", // MacBookPro15,2
+		"Mac-1E7E29AD0135F9BC", // MacBookPro15,3
+		"Mac-7BA5B2D9E42DDD94", // iMacPro1,1
+		"Mac-7BA5B2DFE22DDD8C", // Macmini8,1
+		"Mac-5F9802EFE386AA28", // MacBookPro16,2
+		"Mac-E1008331FDC96864", // MacBookPro16,1
+		"",
+	};
+	for (const char *b : kNonDroppedWifiBoardIds)
+		assert(!t2fixup::isDroppedWifiBoardId(b, strlen(b)));
+	assert(!t2fixup::isDroppedWifiBoardId("\0", 1));
+	assert(!t2fixup::isDroppedWifiBoardId(nullptr, 0));
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -665,6 +730,7 @@ int main(int argc, char **argv) {
 	testSecureBootNvramKeyClassification();
 	testSpanAndBufferBoundaries();
 	testWifiFirmwareRedirectPolicy();
+	testDroppedWifiModelPolicy();
 	printf("All synthetic manifest tests passed.\n");
 
 	if (argc >= 3 && strcmp(argv[1], "--patch-file") == 0) {

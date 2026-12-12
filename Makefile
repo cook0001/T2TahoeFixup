@@ -56,6 +56,7 @@ CXX_SRCS := \
 	src/t2_identity.cpp \
 	src/t2_manifest.cpp \
 	src/t2_vfs.cpp \
+	src/t2_wlan.cpp \
 	src/plugin_entry.cpp
 
 C_SRCS := src/kmod_info.c

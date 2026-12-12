@@ -62,6 +62,9 @@ SecureBootNvramVar classifySecureBootNvramKey(const char *key);
 uint32_t resolveTargetApBoardId(const char *bridgeModel);
 bool isDroppedApBoardId(uint32_t boardId);
 bool isDroppedBridgeModel(const char *model, size_t len);
+bool isDroppedWifiApBoardId(uint32_t boardId);
+bool isDroppedWifiBridgeModel(const char *model, size_t len);
+bool isDroppedWifiBoardId(const char *boardId, size_t len);
 bool isApBoardIdSpoofProcess(const char *procName);
 bool isBuildManifestPatchProcess(const char *procName);
 

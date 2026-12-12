@@ -712,6 +712,21 @@ struct TargetApBoardEntry {
 	uint32_t apBoardId;
 };
 
+struct DroppedWifiT2Identity {
+	const char *bridgeModel;
+	uint32_t apBoardId;
+	const char *boardId;
+};
+
+// Dropped T2 models whose Broadcom Wi-Fi chips (BCM4355 / BCM4377b) were removed in Tahoe.
+constexpr DroppedWifiT2Identity kDroppedWifiT2Identities[] = {
+	{ "j140kap", 0x17, "Mac-827FAC58A8FDFA22" }, // MacBookAir8,1 (BCM4355)
+	{ "j140aap", 0x37, "Mac-226CB3C6A851A671" }, // MacBookAir8,2 (BCM4355)
+	{ "j213ap",  0x18, "Mac-53FDB3D8DB8CA971" }, // MacBookPro15,4 (BCM4377b)
+	{ "j223ap",  0x3B, "Mac-E7203C0F68AA0004" }, // MacBookPro16,3 (BCM4377b)
+	{ "j230kap", 0x3F, "Mac-0CFF9C7C2B63DF8D" }, // MacBookAir9,1 (BCM4377b)
+};
+
 constexpr TargetApBoardEntry kTargetApBoardIds[] = {
 	{ "j152fap",     0x3A }, // MacBookPro16,1
 	{ "j160ap",      0x0F }, // MacPro7,1
@@ -878,6 +893,42 @@ bool isDroppedBridgeModel(const char *model, size_t len) {
 		return false;
 	for (const auto &drop : kDroppedT2Identities) {
 		if (iequalsSpan(model, len, drop.bridgeModel, strlen(drop.bridgeModel)))
+			return true;
+	}
+	return false;
+}
+
+bool isDroppedWifiApBoardId(uint32_t boardId) {
+	for (const auto &drop : kDroppedWifiT2Identities) {
+		if (drop.apBoardId == boardId)
+			return true;
+	}
+	return false;
+}
+
+bool isDroppedWifiBridgeModel(const char *model, size_t len) {
+	if (!model || len == 0)
+		return false;
+	while (len > 0 && model[len - 1] == '\0')
+		--len;
+	if (len == 0)
+		return false;
+	for (const auto &drop : kDroppedWifiT2Identities) {
+		if (iequalsSpan(model, len, drop.bridgeModel, strlen(drop.bridgeModel)))
+			return true;
+	}
+	return false;
+}
+
+bool isDroppedWifiBoardId(const char *boardId, size_t len) {
+	if (!boardId || len == 0)
+		return false;
+	while (len > 0 && boardId[len - 1] == '\0')
+		--len;
+	if (len == 0)
+		return false;
+	for (const auto &drop : kDroppedWifiT2Identities) {
+		if (iequalsSpan(boardId, len, drop.boardId, strlen(drop.boardId)))
 			return true;
 	}
 	return false;
