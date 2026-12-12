@@ -893,4 +893,87 @@ bool isBuildManifestPatchProcess(const char *procName) {
 	                                sizeof(kBuildManifestPatchTargets) / sizeof(kBuildManifestPatchTargets[0]));
 }
 
+bool isReadOnlyNameiOp(uint32_t cnNameiop, uint32_t niOp) {
+	if ((cnNameiop & kNameiOpMask) != kNameiOpLookup)
+		return false;
+
+	switch (niOp) {
+	case kPathOpLookup:
+	case kPathOpOpen:
+	case kPathOpAccess:
+	case kPathOpReadlink:
+	case kPathOpGetattr:
+	case kPathOpCopyfile:
+	case kPathOpGetxattr:
+	case kPathOpListxattr:
+		return true;
+	default:
+		return false;
+	}
+}
+
+bool isWifiFirmwareLoaderProcess(const char *procName) {
+	if (!procName || procName[0] == '\0')
+		return false;
+	// Full p_name is "wifiFirmwareLoader" (18 chars); also accept 16-char p_comm truncation.
+	return strcmp(procName, "wifiFirmwareLoader") == 0 ||
+	       strcmp(procName, "wifiFirmwareLoad") == 0;
+}
+
+bool isWifiFirmwareRedirectCandidate(const char *path) {
+	if (!path || path[0] != '/')
+		return false;
+	if (strncmp(path, "/usr/local/", 11) == 0)
+		return false;
+	size_t pathLen = strlen(path);
+	return findExact(path, pathLen, "C-4355__", 8) != nullptr ||
+	       findExact(path, pathLen, "C-4377__", 8) != nullptr;
+}
+
+bool shouldRedirectWifiFirmwarePath(const char *path, char *outPath, size_t outSize) {
+	if (!path || !outPath || outSize < 2 || path[0] != '/')
+		return false;
+
+	char norm[1024] {};
+	if (!normalizeVfsPath(path, norm, sizeof(norm)))
+		return false;
+
+	// Reject any "." or ".." component to prevent path traversal out of
+	// /usr/local/share/firmware/wifi/C-43{55,77}__*.
+	const char *p = norm;
+	while (*p != '\0') {
+		while (*p == '/')
+			++p;
+		const char *start = p;
+		while (*p != '\0' && *p != '/')
+			++p;
+		size_t compLen = static_cast<size_t>(p - start);
+		if ((compLen == 1 && start[0] == '.') ||
+		    (compLen == 2 && start[0] == '.' && start[1] == '.')) {
+			return false;
+		}
+	}
+
+	constexpr char kSystemWifiPrefix[] = "/usr/share/firmware/wifi/";
+	constexpr size_t kSystemWifiPrefixLen = sizeof(kSystemWifiPrefix) - 1;
+	constexpr char kLocalWifiPrefix[] = "/usr/local/share/firmware/wifi/";
+	constexpr size_t kLocalWifiPrefixLen = sizeof(kLocalWifiPrefix) - 1;
+
+	if (strncmp(norm, kSystemWifiPrefix, kSystemWifiPrefixLen) != 0)
+		return false;
+
+	const char *suffix = norm + kSystemWifiPrefixLen;
+	if (strncmp(suffix, "C-4355__", 8) != 0 && strncmp(suffix, "C-4377__", 8) != 0)
+		return false;
+
+	size_t suffixLen = strlen(suffix);
+	if (kLocalWifiPrefixLen + suffixLen + 1 > outSize)
+		return false;
+
+	memcpy(outPath, kLocalWifiPrefix, kLocalWifiPrefixLen);
+	memcpy(outPath + kLocalWifiPrefixLen, suffix, suffixLen);
+	outPath[kLocalWifiPrefixLen + suffixLen] = '\0';
+	return true;
+}
+
 } // namespace t2fixup

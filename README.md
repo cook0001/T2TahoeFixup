@@ -4,13 +4,14 @@ Open-source Lilu kernel extension supporting Intel T2 Macs dropped from macOS Ta
 
 ## Scope
 
-When a dropped T2 Mac boots or installs macOS Tahoe, `T2TahoeFixup` performs five roles:
+When a dropped T2 Mac boots or installs macOS Tahoe, `T2TahoeFixup` performs six roles:
 
 1. Forces software SEP/credential fallback in `AppleCredentialManager` so SEP power management and credential handling do not expect a matching Tahoe bridgeOS coprocessor.
 2. Publishes the active target board ID and bridge model (`bridge-model`, `BridgeOSHardwareModel`, `board-id`, `target-type`, `DeviceClass`) in-memory across IODeviceTree and matching IOService entries without writing to persistent NVRAM flash (`IODeviceTree:/options`).
 3. Spoofs `kern.hv_vmm_present=1`, `hw.model`, and `hw.target` selectively for macOS installer and update daemons.
 4. Returns the active target's `ApBoardID`, `HardwareModel` (under Apple Secure Boot GUID `94B73556-2197-4702-82A8-3E1337DAFBFB`), and `BridgeOSHardwareModel` (under Apple Vendor GUID `4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14`) on in-memory `AppleEFINVRAM` (and `IODTNVRAM` fallback) reads strictly when `AppleSecureBootPolicy == 0x00` (`No Security`) and only for MSU, installer, Bootability, and Cryptex verification processes (excluding firmware/bridgeOS updaters, `kernel_task`, and diagnostics) so Apple-signed Cryptex1/Splat global tickets (`apticket.<target>.im4m`), `AMAuthInstallBundle` lookups, and MobileAsset/Bootability target lookups resolve consistently.
 5. Aliases dropped board-ID and bridge-model manifest paths at the VFS layer and dynamically clones all `BuildManifest.plist` identity variants with each dropped model's real `ApBoardID`, `DeviceClass`, `Ap,Target`, and `Ap,TargetType` (falling back to a shadow manifest when the source volume is read-only).
+6. Redirects read-only `wifiFirmwareLoader` lookups for dropped `BCM4355` (`C-4355__*`) and `BCM4377b` (`C-4377__*`) firmware paths from `/usr/share/firmware/wifi/` to SSV-safe `/usr/local/share/firmware/wifi/` (permitted by Apple's stock `wifiFirmwareLoader` sandbox profile) so Wi-Fi firmware can load without modifying the sealed system volume.
 
 `AppleImage4` trust evaluation is intentionally not hooked; sealed ARV root-hash authentication on dropped T2 models should be handled in boot configuration rather than bypassing Image4 verification in kernel space.
 
@@ -43,15 +44,24 @@ Genuine natively supported T2 Macs running their own board IDs remain dormant un
 - `t2tahoe-bridge=<model>`: Override the target bridge model (default `j214kap`; `x86legacyap` / `0xF0` is also supported).
 - `t2tahoe-board=<board-id>`: Override the target board ID (default `Mac-5F9802EFE386AA28`).
 
+## Companion SSV-Safe Wi-Fi Kexts (`wifi/`, Experimental)
+
+Status: experimental, pending verified Sonoma/Sequoia SHA-256 donor manifests and hardware testing on affected T2 models (tracking issue: https://github.com/bridgepatcher/BridgePatcher/issues/1020).
+
+For the five dropped T2 models whose Broadcom PCI IDs and firmware were removed in macOS Tahoe (`BCM4355` `pci14e4,43dc`: `MacBookAir8,1`, `MacBookAir8,2`; `BCM4377b` `pci14e4,4488`: `MacBookPro15,4`, `MacBookPro16,3`, `MacBookAir9,1`), `wifi/` provides:
+
+- `T2WLANInjector.kext`: Codeless `Info.plist` injector restoring `pci14e4,43dc` and `pci14e4,4488` matching on stock `AppleBCMWLANBusInterfacePCIeMac.kext`.
+- `T2WLANHashstore.kext`: Clean-room `IOImageLoaderHashstore` subclass preserving Apple's SHA-256 verification on `/usr/local/share/firmware/wifi/` without redistributing proprietary firmware binaries. Populate `wifi/T2WLANHashstore/hashstore_table.inc` from local Sonoma/Sequoia `C-4355__s-*` and `C-4377__s-*` firmware directories (or a verified JSON digest manifest) using `wifi/scripts/generate_hashstore_table.py`.
+
 ## Building
 
 Requires Xcode command line tools (`clang++`, `strip`, `zip`) plus `MacKernelSDK` and the `Lilu` debug SDK (fetched into the repository root by `make deps`):
 
 ```sh
-make deps && make test && make all
+make deps && make test && make all && make test-wifi
 ```
 
-Outputs `Release` and `Debug` kext bundles and zip archives under `build/`.
+Outputs `Release`, `Debug`, and `wifi` kext bundles and zip archives under `build/`.
 
 ## Versioning and Test Builds
 

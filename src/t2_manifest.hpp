@@ -65,6 +65,23 @@ bool isDroppedBridgeModel(const char *model, size_t len);
 bool isApBoardIdSpoofProcess(const char *procName);
 bool isBuildManifestPatchProcess(const char *procName);
 
+// XNU nameidata::ni_cnd.cn_nameiop / nameidata::ni_op constants (XNU 25.6.0 KDK).
+constexpr uint32_t kNameiOpLookup = 0U;
+constexpr uint32_t kNameiOpMask = 0x3U;
+constexpr uint32_t kPathOpLookup = 0U;
+constexpr uint32_t kPathOpOpen = 3U;
+constexpr uint32_t kPathOpAccess = 12U;
+constexpr uint32_t kPathOpReadlink = 15U;
+constexpr uint32_t kPathOpGetattr = 16U;
+constexpr uint32_t kPathOpCopyfile = 22U;
+constexpr uint32_t kPathOpGetxattr = 26U;
+constexpr uint32_t kPathOpListxattr = 29U;
+
+bool isReadOnlyNameiOp(uint32_t cnNameiop, uint32_t niOp);
+bool isWifiFirmwareLoaderProcess(const char *procName);
+bool isWifiFirmwareRedirectCandidate(const char *path);
+bool shouldRedirectWifiFirmwarePath(const char *path, char *outPath, size_t outSize);
+
 } // namespace t2fixup
 
 #endif // T2_MANIFEST_HPP
