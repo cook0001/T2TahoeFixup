@@ -62,3 +62,20 @@ make deps && make test && make all && make test-wifi
 ```
 
 Outputs `Release`, `Debug`, and `wifi` kext bundles and zip archives under `build/`.
+
+## Versioning and Test Builds
+
+`Makefile` (`VERSION`) and `Info.plist` hold the latest released `X.Y.Z` version (single digits per component for Lilu's `parseModuleVersion`). Feature and fix PRs leave those files unchanged so PRs can be merged individually or folded together without version conflicts; CI enforces this unless a PR carries the `release` label.
+
+At build time, `.github/scripts/compute_build_version.py` computes an XNU-valid kext version (`OSKextParseVersionString`) and build tag (`T2TahoeFixupBuild` in `Info.plist` and the startup kernel log):
+
+- **Pull requests:** `<next>d<N>` (e.g. `1.1.8d4` for PR #4 while `main` is `1.1.7`, rolling `1.1.9` to `1.2.0d<N>`) with archive `T2TahoeFixup-<ver>-pr<N>-<sha>-{Release,Debug}.zip`.
+- **Unreleased `main` commits (solo or folded merges before tagging):** `<next>b<commits>` (e.g. `1.1.8b2`), sorting strictly above PR `d` builds and below the final release.
+- **Release candidate tags (`vX.Y.Z-rc.N`):** `X.Y.Zfc<N>`.
+- **Final releases (`vX.Y.Z` / release-bump commit):** `X.Y.Z` (e.g. `1.1.8`), bumped once in `Makefile` and `Info.plist`. BridgePatcher `main` tracks final `X.Y.Z` releases, while `d`/`b`/`fc` bundles can be used for manual EFI testing or draft PRs.
+
+To reproduce a test build locally:
+
+```sh
+make all BUILD_VERSION=1.1.8d4 BUILD_TAG=pr4-local ARCHIVE_TAG=pr4-local
+```

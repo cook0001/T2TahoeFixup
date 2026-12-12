@@ -2,6 +2,10 @@ VERSION := 1.1.7
 PRODUCT := T2TahoeFixup
 LILU_VERSION := 1.7.2
 HASHSTORE_TABLE_DIR ?= $(CURDIR)/wifi/T2WLANHashstore
+BUILD_VERSION ?= $(VERSION)
+BUILD_TAG ?= local
+ARCHIVE_TAG ?=
+ARCHIVE_STEM := $(PRODUCT)-$(BUILD_VERSION)$(if $(ARCHIVE_TAG),-$(ARCHIVE_TAG),)
 
 MACKERNELSDK := $(CURDIR)/MacKernelSDK
 LILU_RES := $(CURDIR)/Lilu.kext/Contents/Resources
@@ -23,7 +27,8 @@ COMMON_FLAGS := \
 	-I$(CURDIR)/src \
 	-DKERNEL -DKERNEL_PRIVATE -DDRIVER_PRIVATE -DAPPLE -DNeXT \
 	-DPRODUCT_NAME=$(PRODUCT) \
-	-DMODULE_VERSION=$(VERSION) \
+	-DMODULE_VERSION=$(BUILD_VERSION) \
+	-DT2_BUILD_TAG='"$(BUILD_TAG)"' \
 	-DLILU_KEXTPATCH_SUPPORT=1 \
 	-fno-builtin \
 	-fno-common \
@@ -57,6 +62,15 @@ C_SRCS := src/kmod_info.c
 LILU_START_SRC := $(LILU_RES)/Library/plugin_start.cpp
 
 BUILD_DIR := build
+VERSION_STAMP := $(BUILD_DIR)/build_version.stamp
+
+.PHONY: FORCE
+$(VERSION_STAMP): FORCE
+	@mkdir -p $(dir $@)
+	@stamp='$(BUILD_VERSION)|$(BUILD_TAG)'; \
+	if [ ! -f $@ ] || [ "$$(cat $@)" != "$$stamp" ]; then \
+		printf '%s' "$$stamp" > $@; \
+	fi
 
 define BUILD_CONFIG
 $(1)_FLAGS := $(2)
@@ -64,12 +78,15 @@ $(1)_OBJ_DIR := $(BUILD_DIR)/obj/$(1)
 $(1)_KEXT := $(BUILD_DIR)/$(1)/$(PRODUCT).kext
 $(1)_BIN := $$($(1)_KEXT)/Contents/MacOS/$(PRODUCT)
 $(1)_PLIST := $$($(1)_KEXT)/Contents/Info.plist
-$(1)_ZIP := $(BUILD_DIR)/$(PRODUCT)-$(VERSION)-$(1).zip
+$(1)_ZIP := $(BUILD_DIR)/$(ARCHIVE_STEM)-$(1).zip
 
 $(1)_OBJS := \
 	$$(patsubst src/%.cpp,$$($(1)_OBJ_DIR)/%.o,$(CXX_SRCS)) \
 	$$(patsubst src/%.c,$$($(1)_OBJ_DIR)/%.o,$(C_SRCS)) \
 	$$($(1)_OBJ_DIR)/plugin_start.o
+
+$$($(1)_OBJ_DIR)/plugin_entry.o: $(VERSION_STAMP)
+$$($(1)_OBJ_DIR)/kmod_info.o: $(VERSION_STAMP)
 
 $$($(1)_OBJ_DIR)/%.o: src/%.cpp
 	@mkdir -p $$(dir $$@)
@@ -88,9 +105,9 @@ $$($(1)_BIN): $$($(1)_OBJS)
 	$(CXX) $(LDFLAGS) $$^ $(LDLIBS) -o $$@
 	$(if $(filter Release,$(1)),$(STRIP) -x $$@,)
 
-$$($(1)_PLIST): Info.plist
+$$($(1)_PLIST): Info.plist $(VERSION_STAMP)
 	@mkdir -p $$(dir $$@)
-	cp $$< $$@
+	python3 -c 'import plistlib, sys; p = plistlib.loads(open(sys.argv[1], "rb").read()); p["CFBundleVersion"] = sys.argv[3]; p["CFBundleShortVersionString"] = sys.argv[3]; p["T2TahoeFixupBuild"] = sys.argv[4]; open(sys.argv[2], "wb").write(plistlib.dumps(p))' "$$<" "$$@" "$(BUILD_VERSION)" "$(BUILD_TAG)"
 
 $$($(1)_ZIP): $$($(1)_BIN) $$($(1)_PLIST)
 	@rm -f $$@
@@ -109,11 +126,11 @@ all: Release Debug wifi
 WIFI_BUILD_DIR := $(BUILD_DIR)/wifi
 WIFI_OBJ_DIR := $(BUILD_DIR)/obj/wifi
 WIFI_INJECTOR_KEXT := $(WIFI_BUILD_DIR)/T2WLANInjector.kext
-WIFI_INJECTOR_ZIP := $(BUILD_DIR)/T2WLANInjector-$(VERSION).zip
+WIFI_INJECTOR_ZIP := $(BUILD_DIR)/T2WLANInjector-$(BUILD_VERSION)$(if $(ARCHIVE_TAG),-$(ARCHIVE_TAG),).zip
 WIFI_HASHSTORE_KEXT := $(WIFI_BUILD_DIR)/T2WLANHashstore.kext
 WIFI_HASHSTORE_BIN := $(WIFI_HASHSTORE_KEXT)/Contents/MacOS/T2WLANHashstore
 WIFI_HASHSTORE_PLIST := $(WIFI_HASHSTORE_KEXT)/Contents/Info.plist
-WIFI_HASHSTORE_ZIP := $(BUILD_DIR)/T2WLANHashstore-$(VERSION)-Release.zip
+WIFI_HASHSTORE_ZIP := $(BUILD_DIR)/T2WLANHashstore-$(BUILD_VERSION)$(if $(ARCHIVE_TAG),-$(ARCHIVE_TAG),)-Release.zip
 
 WIFI_COMMON_FLAGS := \
 	-arch x86_64 \
@@ -125,7 +142,7 @@ WIFI_COMMON_FLAGS := \
 	-I$(HASHSTORE_TABLE_DIR) \
 	-I$(CURDIR)/wifi/T2WLANHashstore \
 	-DKERNEL -DKERNEL_PRIVATE -DDRIVER_PRIVATE -DAPPLE -DNeXT \
-	-DMODULE_VERSION=$(VERSION) \
+	-DMODULE_VERSION=$(BUILD_VERSION) \
 	-fno-builtin \
 	-fno-common \
 	-fstack-protector-strong \
@@ -135,7 +152,7 @@ $(WIFI_OBJ_DIR)/T2WLANHashstore.o: wifi/T2WLANHashstore/T2WLANHashstore.cpp wifi
 	@mkdir -p $(dir $@)
 	$(CXX) $(WIFI_COMMON_FLAGS) -std=c++17 -fapple-kext -fno-exceptions -fno-rtti -fno-threadsafe-statics -Os -DNDEBUG -c $< -o $@
 
-$(WIFI_OBJ_DIR)/kmod_info.o: wifi/T2WLANHashstore/kmod_info.c
+$(WIFI_OBJ_DIR)/kmod_info.o: wifi/T2WLANHashstore/kmod_info.c $(VERSION_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(WIFI_COMMON_FLAGS) -std=c11 -Os -DNDEBUG -c $< -o $@
 
@@ -143,17 +160,17 @@ $(WIFI_HASHSTORE_BIN): $(WIFI_OBJ_DIR)/T2WLANHashstore.o $(WIFI_OBJ_DIR)/kmod_in
 	@mkdir -p $(dir $@)
 	$(CXX) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
-$(WIFI_HASHSTORE_PLIST): wifi/T2WLANHashstore/Info.plist
+$(WIFI_HASHSTORE_PLIST): wifi/T2WLANHashstore/Info.plist $(VERSION_STAMP)
 	@mkdir -p $(dir $@)
-	cp $< $@
+	python3 -c 'import plistlib, sys; p = plistlib.loads(open(sys.argv[1], "rb").read()); p["CFBundleVersion"] = sys.argv[3]; p["CFBundleShortVersionString"] = sys.argv[3]; p["T2TahoeFixupBuild"] = sys.argv[4]; open(sys.argv[2], "wb").write(plistlib.dumps(p))' "$<" "$@" "$(BUILD_VERSION)" "$(BUILD_TAG)"
 
 $(WIFI_HASHSTORE_ZIP): $(WIFI_HASHSTORE_BIN) $(WIFI_HASHSTORE_PLIST)
 	@rm -f $@
 	cd $(WIFI_BUILD_DIR) && zip -rq ../$(notdir $@) T2WLANHashstore.kext
 
-$(WIFI_INJECTOR_KEXT)/Contents/Info.plist: wifi/T2WLANInjector.kext/Contents/Info.plist
+$(WIFI_INJECTOR_KEXT)/Contents/Info.plist: wifi/T2WLANInjector.kext/Contents/Info.plist $(VERSION_STAMP)
 	@mkdir -p $(dir $@)
-	cp $< $@
+	python3 -c 'import plistlib, sys; p = plistlib.loads(open(sys.argv[1], "rb").read()); p["CFBundleVersion"] = sys.argv[3]; p["CFBundleShortVersionString"] = sys.argv[3]; p["T2TahoeFixupBuild"] = sys.argv[4]; open(sys.argv[2], "wb").write(plistlib.dumps(p))' "$<" "$@" "$(BUILD_VERSION)" "$(BUILD_TAG)"
 
 $(WIFI_INJECTOR_ZIP): $(WIFI_INJECTOR_KEXT)/Contents/Info.plist
 	@rm -f $@
@@ -165,6 +182,7 @@ test:
 	@mkdir -p $(BUILD_DIR)/test
 	$(CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Werror -I$(CURDIR)/src src/t2_manifest.cpp tests/test_manifest.cpp -o $(BUILD_DIR)/test/test_manifest
 	$(BUILD_DIR)/test/test_manifest
+	python3 -m unittest tests/test_build_version.py
 
 test-wifi: wifi
 	python3 wifi/scripts/verify_hashstore_abi.py \
