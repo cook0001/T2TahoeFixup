@@ -135,5 +135,16 @@ static const IOImageLoaderDatastoreIndexRecord_s *const kT2WLANHashstoreRecordPt
 	&kHashstoreIndexRecords[34],
 };
 
-static const uint64_t kT2WLANHashstoreRecordCount = 35ULL;
-static const IOImageLoaderDatastoreIndexRecord_s *const *kT2WLANHashstoreRecords = kT2WLANHashstoreRecordPtrs;
+static const IOImageLoaderDatastoreIndex_s kT2WLANHashstoreIndexTable[1] = {
+	{
+		kIOImageLoaderDatastoreVersion,
+		kIOImageLoaderDatastoreFlags,
+		kIOImageLoaderDatastoreTypeHash,
+		kAppleBCMWLANCoreConsumerId,
+		35ULL,
+		&kT2WLANHashstoreRecordPtrs[0],
+	},
+};
+
+static constexpr uint64_t kT2WLANHashstoreSetCount = 1ULL;
+static const IOImageLoaderDatastoreIndex_s *const kT2WLANHashstoreIndices = kT2WLANHashstoreIndexTable;
