@@ -30,35 +30,34 @@ constexpr uint32_t kNameiContLookup = 0x00000002U;
 constexpr uint32_t kNameiResolveBeneath = 0x00004000U;
 
 // Verified against macOS 26.7.3 (XNU 25.6.0 KDK) struct nameidata:
-//   +0x000: ni_dirp, +0x008: ni_segflg,
+//   +0x000: ni_dirp, +0x008: ni_segflg, +0x00c: ni_op (enum path_operation),
 //   +0x020: ni_usedvp (start directory when USEDVP is set),
 //   +0x028: ni_vp, +0x030: ni_dvp,
 //   +0x150: ni_cnd.cn_nameiop (LOOKUP = 0, OPMASK = 0x3),
 //   +0x154: ni_cnd.cn_flags (USEDVP = 0x00400000),
-//   +0x18c: ni_op (OP_LOOKUP = 0, OP_OPEN = 3, OP_GETATTR = 16, ...),
 //   +0x190: ni_flag (NAMEI_CONTLOOKUP = 0x2, NAMEI_RESOLVE_BENEATH = 0x4000).
 struct T2NameiData {
 	user_addr_t ni_dirp;
 	enum uio_seg ni_segflg;
-	uint8_t pad0_[0x20 - (sizeof(user_addr_t) + sizeof(enum uio_seg))];
+	uint32_t ni_op;
+	uint8_t pad0_[0x20 - (sizeof(user_addr_t) + sizeof(enum uio_seg) + sizeof(uint32_t))];
 	vnode_t ni_usedvp;
 	vnode_t ni_vp;
 	vnode_t ni_dvp;
 	uint8_t pad1_[0x150 - (0x30 + sizeof(vnode_t))];
 	uint32_t cn_nameiop;
 	uint32_t cn_flags;
-	uint8_t pad2_[0x18c - 0x158];
-	uint32_t ni_op;
+	uint8_t pad2_[0x190 - 0x158];
 	uint32_t ni_flag;
 };
 static_assert(offsetof(T2NameiData, ni_dirp) == 0x00, "T2NameiData::ni_dirp offset mismatch");
 static_assert(offsetof(T2NameiData, ni_segflg) == 0x08, "T2NameiData::ni_segflg offset mismatch");
+static_assert(offsetof(T2NameiData, ni_op) == 0x0c, "T2NameiData::ni_op offset mismatch");
 static_assert(offsetof(T2NameiData, ni_usedvp) == 0x20, "T2NameiData::ni_usedvp offset mismatch");
 static_assert(offsetof(T2NameiData, ni_vp) == 0x28, "T2NameiData::ni_vp offset mismatch");
 static_assert(offsetof(T2NameiData, ni_dvp) == 0x30, "T2NameiData::ni_dvp offset mismatch");
 static_assert(offsetof(T2NameiData, cn_nameiop) == 0x150, "T2NameiData::cn_nameiop offset mismatch");
 static_assert(offsetof(T2NameiData, cn_flags) == 0x154, "T2NameiData::cn_flags offset mismatch");
-static_assert(offsetof(T2NameiData, ni_op) == 0x18c, "T2NameiData::ni_op offset mismatch");
 static_assert(offsetof(T2NameiData, ni_flag) == 0x190, "T2NameiData::ni_flag offset mismatch");
 
 // macOS 26 expanded struct vnode_attr to 456 bytes (0x1c8), larger than older
