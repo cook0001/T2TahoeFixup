@@ -46,12 +46,12 @@ Genuine natively supported T2 Macs running their own board IDs remain dormant un
 
 ## Companion SSV-Safe Wi-Fi Kexts (`wifi/`, Experimental)
 
-Status: experimental, pending verified Sonoma/Sequoia SHA-256 donor manifests and hardware testing on affected T2 models (tracking issue: https://github.com/bridgepatcher/BridgePatcher/issues/1020).
+Status: `BCM4355` (`C-4355__s-C1`) is hardware-verified on `MacBookAir8,2` running macOS Tahoe 26.7.3 with SSV intact; `BCM4377b` (`C-4377__s-*`) is pending donor SHA-256 manifests and hardware testing (tracking issue: https://github.com/bridgepatcher/BridgePatcher/issues/1020).
 
 For the five dropped T2 models whose Broadcom PCI IDs and firmware were removed in macOS Tahoe (`BCM4355` `pci14e4,43dc`: `MacBookAir8,1`, `MacBookAir8,2`; `BCM4377b` `pci14e4,4488`: `MacBookPro15,4`, `MacBookPro16,3`, `MacBookAir9,1`), `wifi/` provides:
 
 - `T2WLANInjector.kext`: Codeless `Info.plist` injector restoring `pci14e4,43dc` and `pci14e4,4488` matching on stock `AppleBCMWLANBusInterfacePCIeMac.kext`.
-- `T2WLANHashstore.kext`: Clean-room `IOImageLoaderHashstore` subclass preserving Apple's SHA-256 verification on `/usr/local/share/firmware/wifi/` without redistributing proprietary firmware binaries. Populate `wifi/T2WLANHashstore/hashstore_table.inc` from local Sonoma/Sequoia `C-4355__s-*` and `C-4377__s-*` firmware directories (or a verified JSON digest manifest) using `wifi/scripts/generate_hashstore_table.py`.
+- `T2WLANHashstore.kext`: Clean-room `IOImageLoaderHashstore` subclass preserving Apple's SHA-256 verification on `/usr/local/share/firmware/wifi/` without redistributing proprietary firmware binaries. `wifi/T2WLANHashstore/hashstore_table.inc` currently includes the verified `C-4355__s-C1` SHA-256 manifest (`wifi/manifests/c-4355-s-c1.json`); regenerate from local Sonoma/Sequoia `C-4355__s-*` and `C-4377__s-*` firmware directories (or a verified JSON digest manifest) using `wifi/scripts/generate_hashstore_table.py`.
 
 ## Building
 
