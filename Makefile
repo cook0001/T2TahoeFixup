@@ -1,6 +1,10 @@
 VERSION := 1.1.7
 PRODUCT := T2TahoeFixup
 LILU_VERSION := 1.7.2
+BUILD_VERSION ?= $(VERSION)
+BUILD_TAG ?= local
+ARCHIVE_TAG ?=
+ARCHIVE_STEM := $(PRODUCT)-$(BUILD_VERSION)$(if $(ARCHIVE_TAG),-$(ARCHIVE_TAG),)
 
 MACKERNELSDK := $(CURDIR)/MacKernelSDK
 LILU_RES := $(CURDIR)/Lilu.kext/Contents/Resources
@@ -22,7 +26,8 @@ COMMON_FLAGS := \
 	-I$(CURDIR)/src \
 	-DKERNEL -DKERNEL_PRIVATE -DDRIVER_PRIVATE -DAPPLE -DNeXT \
 	-DPRODUCT_NAME=$(PRODUCT) \
-	-DMODULE_VERSION=$(VERSION) \
+	-DMODULE_VERSION=$(BUILD_VERSION) \
+	-DT2_BUILD_TAG='"$(BUILD_TAG)"' \
 	-DLILU_KEXTPATCH_SUPPORT=1 \
 	-fno-builtin \
 	-fno-common \
@@ -56,6 +61,15 @@ C_SRCS := src/kmod_info.c
 LILU_START_SRC := $(LILU_RES)/Library/plugin_start.cpp
 
 BUILD_DIR := build
+VERSION_STAMP := $(BUILD_DIR)/build_version.stamp
+
+.PHONY: FORCE
+$(VERSION_STAMP): FORCE
+	@mkdir -p $(dir $@)
+	@stamp='$(BUILD_VERSION)|$(BUILD_TAG)'; \
+	if [ ! -f $@ ] || [ "$$(cat $@)" != "$$stamp" ]; then \
+		printf '%s' "$$stamp" > $@; \
+	fi
 
 define BUILD_CONFIG
 $(1)_FLAGS := $(2)
@@ -63,12 +77,15 @@ $(1)_OBJ_DIR := $(BUILD_DIR)/obj/$(1)
 $(1)_KEXT := $(BUILD_DIR)/$(1)/$(PRODUCT).kext
 $(1)_BIN := $$($(1)_KEXT)/Contents/MacOS/$(PRODUCT)
 $(1)_PLIST := $$($(1)_KEXT)/Contents/Info.plist
-$(1)_ZIP := $(BUILD_DIR)/$(PRODUCT)-$(VERSION)-$(1).zip
+$(1)_ZIP := $(BUILD_DIR)/$(ARCHIVE_STEM)-$(1).zip
 
 $(1)_OBJS := \
 	$$(patsubst src/%.cpp,$$($(1)_OBJ_DIR)/%.o,$(CXX_SRCS)) \
 	$$(patsubst src/%.c,$$($(1)_OBJ_DIR)/%.o,$(C_SRCS)) \
 	$$($(1)_OBJ_DIR)/plugin_start.o
+
+$$($(1)_OBJ_DIR)/plugin_entry.o: $(VERSION_STAMP)
+$$($(1)_OBJ_DIR)/kmod_info.o: $(VERSION_STAMP)
 
 $$($(1)_OBJ_DIR)/%.o: src/%.cpp
 	@mkdir -p $$(dir $$@)
@@ -87,9 +104,9 @@ $$($(1)_BIN): $$($(1)_OBJS)
 	$(CXX) $(LDFLAGS) $$^ $(LDLIBS) -o $$@
 	$(if $(filter Release,$(1)),$(STRIP) -x $$@,)
 
-$$($(1)_PLIST): Info.plist
+$$($(1)_PLIST): Info.plist $(VERSION_STAMP)
 	@mkdir -p $$(dir $$@)
-	cp $$< $$@
+	python3 -c 'import plistlib, sys; p = plistlib.loads(open(sys.argv[1], "rb").read()); p["CFBundleVersion"] = sys.argv[3]; p["CFBundleShortVersionString"] = sys.argv[3]; p["T2TahoeFixupBuild"] = sys.argv[4]; open(sys.argv[2], "wb").write(plistlib.dumps(p))' "$$<" "$$@" "$(BUILD_VERSION)" "$(BUILD_TAG)"
 
 $$($(1)_ZIP): $$($(1)_BIN) $$($(1)_PLIST)
 	@rm -f $$@
@@ -109,6 +126,7 @@ test:
 	@mkdir -p $(BUILD_DIR)/test
 	$(CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Werror -I$(CURDIR)/src src/t2_manifest.cpp tests/test_manifest.cpp -o $(BUILD_DIR)/test/test_manifest
 	$(BUILD_DIR)/test/test_manifest
+	python3 -m unittest tests/test_build_version.py
 
 deps:
 	@if [ ! -d "$(MACKERNELSDK)" ]; then \
