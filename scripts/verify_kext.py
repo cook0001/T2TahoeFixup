@@ -255,18 +255,40 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def verify(repo_root: Path, summary_path: Path | None, extra_assets: list[Path] | None = None) -> None:
-    version = read_makefile_version(repo_root / "Makefile")
+def verify(
+    repo_root: Path,
+    summary_path: Path | None,
+    extra_assets: list[Path] | None = None,
+    build_version: str | None = None,
+    build_tag: str | None = None,
+    archive_tag: str = "",
+) -> None:
+    base_version = read_makefile_version(repo_root / "Makefile")
+    version = build_version or base_version
+    tag = build_tag or "local"
+    archive_stem = f"T2TahoeFixup-{version}-{archive_tag}" if archive_tag else f"T2TahoeFixup-{version}"
     manifest_models = read_manifest_dropped_models(repo_root / "src" / "t2_manifest.cpp")
     if len(manifest_models) != 10 or len(set(manifest_models)) != 10:
         raise AssertionError(f"Unexpected dropped models in t2_manifest.cpp: {manifest_models}")
 
     root_plist = plistlib.loads((repo_root / "Info.plist").read_bytes())
-    if root_plist["CFBundleVersion"] != version or root_plist["CFBundleShortVersionString"] != version:
+    if root_plist["CFBundleVersion"] != base_version or root_plist["CFBundleShortVersionString"] != base_version:
         raise AssertionError(
             f"Info.plist version mismatch: CFBundleVersion={root_plist['CFBundleVersion']}, "
-            f"CFBundleShortVersionString={root_plist['CFBundleShortVersionString']}, Makefile={version}"
+            f"CFBundleShortVersionString={root_plist['CFBundleShortVersionString']}, Makefile={base_version}"
         )
+
+    iokit = None
+    parsed_build = None
+    if sys.platform == "darwin":
+        import ctypes
+
+        iokit = ctypes.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
+        iokit.OSKextParseVersionString.argtypes = [ctypes.c_char_p]
+        iokit.OSKextParseVersionString.restype = ctypes.c_int64
+        parsed_build = iokit.OSKextParseVersionString(version.encode("ascii"))
+        if parsed_build == -1:
+            raise AssertionError(f"OSKextParseVersionString rejected {version!r}")
 
     has_plutil = shutil.which("plutil") is not None
     has_otool = shutil.which("otool") is not None
@@ -279,7 +301,7 @@ def verify(repo_root: Path, summary_path: Path | None, extra_assets: list[Path] 
         kext_dir = repo_root / "build" / cfg / "T2TahoeFixup.kext"
         plist_path = kext_dir / "Contents" / "Info.plist"
         bin_path = kext_dir / "Contents" / "MacOS" / "T2TahoeFixup"
-        zip_path = repo_root / "build" / f"T2TahoeFixup-{version}-{cfg}.zip"
+        zip_path = repo_root / "build" / f"{archive_stem}-{cfg}.zip"
 
         if not zip_path.is_file():
             raise AssertionError(f"Missing archive {zip_path}")
@@ -303,6 +325,12 @@ def verify(repo_root: Path, summary_path: Path | None, extra_assets: list[Path] 
             raise AssertionError(f"{cfg}: CFBundleVersion={info['CFBundleVersion']} != {version}")
         if info["CFBundleShortVersionString"] != version:
             raise AssertionError(f"{cfg}: CFBundleShortVersionString={info['CFBundleShortVersionString']} != {version}")
+        if info.get("T2TahoeFixupBuild") != tag:
+            raise AssertionError(f"{cfg}: T2TahoeFixupBuild={info.get('T2TahoeFixupBuild')!r} != {tag!r}")
+        if iokit is not None and parsed_build is not None:
+            compat = iokit.OSKextParseVersionString(info["OSBundleCompatibleVersion"].encode("ascii"))
+            if parsed_build < compat:
+                raise AssertionError(f"{cfg}: {version} < OSBundleCompatibleVersion {info['OSBundleCompatibleVersion']}")
 
         libs = set(info.get("OSBundleLibraries", {}).keys())
         missing_libs = REQUIRED_KPI_LIBS - libs
@@ -339,6 +367,9 @@ def verify(repo_root: Path, summary_path: Path | None, extra_assets: list[Path] 
             needle = b"\0" + arg.encode() + b"\0"
             if needle not in binary:
                 raise AssertionError(f"{cfg}: missing boot-arg {arg}")
+
+        if tag.encode("ascii") not in binary:
+            raise AssertionError(f"{cfg}: missing build tag {tag!r} in binary")
 
         for forbidden in FORBIDDEN_STRINGS:
             if forbidden in binary:
@@ -390,8 +421,11 @@ def main() -> int:
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument("--summary", type=Path, default=None)
     parser.add_argument("--extra-asset", type=Path, action="append", default=[])
+    parser.add_argument("--build-version", default=None)
+    parser.add_argument("--build-tag", default=None)
+    parser.add_argument("--archive-tag", default="")
     args = parser.parse_args()
-    verify(args.root, args.summary, args.extra_asset)
+    verify(args.root, args.summary, args.extra_asset, args.build_version, args.build_tag, args.archive_tag)
     return 0
 
 

@@ -3,8 +3,10 @@ name: Build T2TahoeFixup
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   workflow_dispatch:
 
 permissions: {}
@@ -24,7 +26,32 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Compute build version and check PR version freeze
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          IS_RELEASE_PR: ${{ contains(github.event.pull_request.labels.*.name, 'release') }}
+        run: |
+          set -euo pipefail
+          args=(--event "$EVENT_NAME" --github-env "$GITHUB_ENV")
+          if [ -n "$PR_NUMBER" ]; then
+            args+=(--pr-number "$PR_NUMBER")
+          fi
+          if [ -n "$BASE_SHA" ]; then
+            args+=(--base-ref "$BASE_SHA")
+          fi
+          if [ -n "$HEAD_SHA" ]; then
+            args+=(--head-sha "$HEAD_SHA")
+          fi
+          if [ "$IS_RELEASE_PR" = "true" ]; then
+            args+=(--release-pr)
+          fi
+          python3 .github/scripts/compute_build_version.py "${args[@]}"
 
       - name: Cache MacKernelSDK and Lilu SDK
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -38,25 +65,35 @@ jobs:
         run: make deps
 
       - name: Build and test Release and Debug kext bundles
-        run: make clean && make test && make all
+        run: |
+          make clean && make test && make all \
+            BUILD_VERSION="$BUILD_VERSION" \
+            BUILD_TAG="$BUILD_TAG" \
+            ARCHIVE_TAG="$ARCHIVE_TAG"
 
       - name: Verify built kext bundles, baseline script, and compute checksums
         run: |
           set -euo pipefail
-          VERSION="$(awk -F':= *' '/^VERSION[[:space:]]*:=/ {print $2}' Makefile)"
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          ARCHIVE_STEM="T2TahoeFixup-${BUILD_VERSION}"
+          if [ -n "$ARCHIVE_TAG" ]; then
+            ARCHIVE_STEM="${ARCHIVE_STEM}-${ARCHIVE_TAG}"
+          fi
+          echo "ARTIFACT_NAME=$ARCHIVE_STEM" >> "$GITHUB_ENV"
           cp scripts/Verify-T2TahoeFixup-Baseline.command build/Verify-T2TahoeFixup-Baseline.command
           chmod +x build/Verify-T2TahoeFixup-Baseline.command
           python3 scripts/verify_kext.py \
+            --build-version "$BUILD_VERSION" \
+            --build-tag "$BUILD_TAG" \
+            --archive-tag "$ARCHIVE_TAG" \
             --extra-asset build/Verify-T2TahoeFixup-Baseline.command \
             --summary "$GITHUB_STEP_SUMMARY"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: T2TahoeFixup-${{ env.VERSION }}
+          name: ${{ env.ARTIFACT_NAME }}
           path: |
-            build/T2TahoeFixup-*-Release.zip
-            build/T2TahoeFixup-*-Debug.zip
+            build/${{ env.ARTIFACT_NAME }}-Release.zip
+            build/${{ env.ARTIFACT_NAME }}-Debug.zip
             build/Verify-T2TahoeFixup-Baseline.command
             build/SHA256SUMS.txt
