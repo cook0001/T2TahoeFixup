@@ -54,3 +54,7 @@ make deps && make test && make all
 ```
 
 Outputs `Release` and `Debug` kext bundles and zip archives under `build/`.
+
+## Hardware Testing Cycle
+
+See [TESTING.md](TESTING.md) for the RC prerelease testing protocol, the read-only `Verify-T2TahoeFixup-Baseline.command` verification script, and how to submit a `Hardware Test Report` issue.
