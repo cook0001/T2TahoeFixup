@@ -46,9 +46,9 @@ Genuine natively supported T2 Macs running their own board IDs remain dormant un
 - `t2tahoe-bridge=<model>`: Override the target bridge model (default `j214kap`; `x86legacyap` / `0xF0` is also supported).
 - `t2tahoe-board=<board-id>`: Override the target board ID (default `Mac-5F9802EFE386AA28`).
 
-## Companion SSV-Safe Wi-Fi Kexts (`wifi/`, Experimental)
+## Companion SSV-Safe Wi-Fi Kexts (`wifi/`)
 
-Status: `BCM4355` (`C-4355__s-C1`) is hardware-verified on `MacBookAir8,2` running macOS Tahoe 26.7.3 with SSV intact; `BCM4377b` (`C-4377__s-*`) is pending donor SHA-256 manifests and hardware testing (tracking issue: https://github.com/bridgepatcher/BridgePatcher/issues/1020).
+Status: `BCM4355` (`pci14e4,43dc`, `C-4355__s-C1`: `MacBookAir8,1`, `MacBookAir8,2`) is hardware-verified on `MacBookAir8,2` running macOS Tahoe 26.7.3 (Wi-Fi, Bluetooth coexistence, and sleep/wake with SSV intact). The second dropped Wi-Fi chip, `BCM4377b` (`pci14e4,4488`, `C-4377__s-*`: `MacBookPro15,4`, `MacBookPro16,3`, `MacBookAir9,1`), has not been hardware-tested yet and does not yet have donor SHA-256 digests populated in `T2WLANHashstore.kext` (tracking issue: https://github.com/bridgepatcher/BridgePatcher/issues/1020).
 
 For the five dropped T2 models whose Broadcom PCI IDs and firmware were removed in macOS Tahoe (`BCM4355` `pci14e4,43dc`: `MacBookAir8,1`, `MacBookAir8,2`; `BCM4377b` `pci14e4,4488`: `MacBookPro15,4`, `MacBookPro16,3`, `MacBookAir9,1`), `wifi/` provides:
 
