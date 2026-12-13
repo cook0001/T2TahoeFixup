@@ -67,6 +67,7 @@ OSData *sSpoofModelData[2][2] {}; // [uppercase][hadTrailingNul]
 OSString *sSpoofModelString[2] {}; // [uppercase]
 const OSSymbol *sSecureBootPolicyKey = nullptr;
 int32_t sSecureBootPolicyGate = kPolicyGateUnknown;
+bool sLoggedPolicyAbsent = false;
 
 IONotifier *notifyHost = nullptr;
 IONotifier *notifyACM = nullptr;
@@ -365,10 +366,14 @@ bool publishSecureBootPolicyDecision(int32_t decision) {
 // __chip_cryptex1_boot_x86_void) when AppleSecureBootPolicy == 0x00 (No Security).
 // Always fail closed if AppleSecureBootPolicy is absent or not 0x00, even under
 // -t2tahoeforce, so Medium/Full Security never receives a mismatched ApBoardID.
+// Avoid latching kPolicyGateBlocked on a null lookup so an early-boot read before
+// NVRAM populates AppleSecureBootPolicy cannot permanently disable spoofing.
 bool evaluateSecureBootPolicyObject(LIBKERN_CONSUMED OSObject *policyObj) {
 	if (!policyObj) {
-		if (publishSecureBootPolicyDecision(kPolicyGateBlocked)) {
-			SYSLOG("t2fixup", "AppleSecureBootPolicy absent; NVRAM identity spoof disabled");
+		bool expected = false;
+		if (__atomic_compare_exchange_n(&sLoggedPolicyAbsent, &expected, true,
+		                                false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+			SYSLOG("t2fixup", "AppleSecureBootPolicy absent; failing closed until readable");
 		}
 		return false;
 	}
