@@ -743,6 +743,8 @@ constexpr TargetApBoardEntry kTargetApBoardIds[] = {
 // Explicitly excludes bridgeOS/EFI firmware updaters (bridgeosupdated,
 // bridgeOSUpdate, FirmwareUpdateLauncher, efiupdater, remoted, eoshostd),
 // kernel_task, and user diagnostic utilities.
+// launchd (pid 1) is matched separately by exact name in isApBoardIdSpoofProcess()
+// so libignition's down-level Safari Cryptex graft passes AppleImage4 BORD validation.
 constexpr const char *kApBoardSpoofTargets[] = {
 	"com.apple.MobileSoftwareUpdate.",
 	"com.apple.NRD.",
@@ -986,6 +988,14 @@ bool isDroppedWifiBoardId(const char *boardId, size_t len) {
 }
 
 bool isApBoardIdSpoofProcess(const char *procName) {
+	if (!procName || procName[0] == '\0')
+		return false;
+	// Exact match for launchd (pid 1): libignition grafts down-level Safari Cryptexes
+	// (downlevel/current/app.dmg, graft_type 3) against hardcoded __img4_chip_cryptex1_boot_x86
+	// instead of __chip_cryptex1_boot_x86_void, so AppleImage4 enforces BORD even when
+	// AppleSecureBootPolicy == 0x00. Keep exact match so launchd* helpers stay unspoofed.
+	if (strcmp(procName, "launchd") == 0)
+		return true;
 	return matchesProcessTargetList(procName, kApBoardSpoofTargets,
 	                                sizeof(kApBoardSpoofTargets) / sizeof(kApBoardSpoofTargets[0]));
 }

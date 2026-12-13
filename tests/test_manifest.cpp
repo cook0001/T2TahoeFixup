@@ -359,8 +359,11 @@ void testApBoardIdPolicy() {
 	assert(t2fixup::isApBoardIdSpoofProcess("ramrod"));
 	assert(t2fixup::isApBoardIdSpoofProcess("cryptexd"));
 	assert(t2fixup::isApBoardIdSpoofProcess("cryptexctl"));
+	assert(t2fixup::isApBoardIdSpoofProcess("launchd"));
 
-	// Exclusions: firmware/bridgeOS updaters, kernel, diagnostics, unrelated Mobile* daemons.
+	// Exclusions: firmware/bridgeOS updaters, kernel, launchd* helpers, diagnostics, unrelated Mobile* daemons.
+	assert(!t2fixup::isApBoardIdSpoofProcess("launchd_sim"));
+	assert(!t2fixup::isApBoardIdSpoofProcess("launchdhelper"));
 	assert(!t2fixup::isApBoardIdSpoofProcess("bridgeosupdated"));
 	assert(!t2fixup::isApBoardIdSpoofProcess("bridgeOSUpdate"));
 	assert(!t2fixup::isApBoardIdSpoofProcess("FirmwareUpdateLauncher"));
