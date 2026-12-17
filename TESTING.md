@@ -7,6 +7,7 @@ Each release candidate (`vX.Y.Z-rc.N` or `vX.Y.Z-test.N`) publishes a GitHub Pre
 - Test on an external USB volume or dedicated test partition with an external USB OpenCore EFI (`WriteFlash=False`, `LauncherOption=Disabled`) so your internal macOS volume and NVRAM remain untouched.
 - Keep a known-working OpenCore EFI backup before swapping `T2TahoeFixup.kext`.
 - Keep macOS Startup Security Utility set to **No Security** (`AppleSecureBootPolicy == 0x00`) when testing installer, UpdateBrain, or Cryptex1 verification paths; `T2TahoeFixup` intentionally guards its NVRAM identity overrides off under Medium or Full Security.
+- If an unclean shutdown (forced power-off, freeze, kernel panic, or empty battery) leaves the T2 Secure Enclave wedged (`AppleKeyStore: sks timeout strike` on the next boot), boot **native macOS Recovery** (`Command+R`, without OpenCore) and choose **Apple menu -> Restart** — no `nvram -c` or NVRAM reset is needed ([BridgePatcher #1096](https://github.com/bridgepatcher/BridgePatcher/issues/1096)).
 
 ## 1. Download and Verify an RC Build
 

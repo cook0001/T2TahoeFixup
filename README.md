@@ -21,16 +21,16 @@ When a dropped T2 Mac boots or installs macOS Tahoe, `T2TahoeFixup` performs six
 
 ## Supported Dropped T2 Models
 
-- `MacBookPro15,1` (`Mac-937A206F2EE63C01` / `j680ap`)
-- `MacBookPro15,2` (`Mac-827FB448E656EC26` / `j132ap`)
-- `MacBookPro15,3` (`Mac-1E7E29AD0135F9BC` / `j780ap`)
-- `MacBookPro15,4` (`Mac-53FDB3D8DB8CA971` / `j213ap`)
-- `MacBookPro16,3` (`Mac-E7203C0F68AA0004` / `j223ap`)
-- `iMacPro1,1` (`Mac-7BA5B2D9E42DDD94` / `j137ap`)
-- `MacBookAir8,1` (`Mac-827FAC58A8FDFA22` / `j140kap`)
-- `MacBookAir8,2` (`Mac-226CB3C6A851A671` / `j140aap`)
-- `MacBookAir9,1` (`Mac-0CFF9C7C2B63DF8D` / `j230kap`)
-- `Macmini8,1` (`Mac-7BA5B2DFE22DDD8C` / `j174ap`)
+- `MacBookPro15,1` (`Mac-937A206F2EE63C01` / `j680ap`) — hardware-verified (internal SSD, native `BCM4364` Wi-Fi & Polaris dual-GPU Metal)
+- `MacBookPro15,2` (`Mac-827FB448E656EC26` / `j132ap`) — hardware-verified (separate APFS volume, native `BCM4364` Wi-Fi & Iris Plus 655)
+- `MacBookPro15,3` (`Mac-1E7E29AD0135F9BC` / `j780ap`) — untested on Tahoe (`BCM4364` Wi-Fi & Vega 16/20 awaiting hardware report)
+- `MacBookPro15,4` (`Mac-53FDB3D8DB8CA971` / `j213ap`) — hardware-verified (`BCM4377b` SSV-safe Wi-Fi + BT)
+- `MacBookPro16,3` (`Mac-E7203C0F68AA0004` / `j223ap`) — hardware-verified desktop boot (`BCM4377b` SSV-safe Wi-Fi awaiting `16,3` Wi-Fi report)
+- `iMacPro1,1` (`Mac-7BA5B2D9E42DDD94` / `j137ap`) — hardware-verified (5K Radeon Pro Vega 56 Metal 3, `BCM4364B2` Wi-Fi, 10GbE, FileVault, sealed SSV)
+- `MacBookAir8,1` (`Mac-827FAC58A8FDFA22` / `j140kap`) — hardware-verified desktop boot (`BCM4355` SSV-safe Wi-Fi)
+- `MacBookAir8,2` (`Mac-226CB3C6A851A671` / `j140aap`) — hardware-verified (internal SSD + EFI, `BCM4355` SSV-safe Wi-Fi, BT coex, sleep/wake)
+- `MacBookAir9,1` (`Mac-0CFF9C7C2B63DF8D` / `j230kap`) — hardware-verified (desktop boot & `BCM4377b` SSV-safe Wi-Fi)
+- `Macmini8,1` (`Mac-7BA5B2DFE22DDD8C` / `j174ap`) — hardware-verified (internal SSD + EFI, native `BCM4364` Wi-Fi & UHD 630)
 
 Genuine natively supported T2 Macs running their own board IDs remain dormant unless forced.
 
@@ -86,6 +86,8 @@ To update `T2TahoeFixup.kext` (or test a prerelease/CI build) on an existing Bri
 
 **Recovering a Mac that currently panics on boot:** If macOS Tahoe cannot boot (for example, `ignite() returned 80` after Safari 27.2 on `1.1.8`), run the same steps from a second macOS volume (such as Sequoia/Sonoma), from another Mac if OpenCore lives on an external drive, or from macOS Recovery Terminal (`diskutil mount /dev/diskXs1` without `sudo`).
 
+**Recovering from `AppleKeyStore: sks timeout strike` after an unclean shutdown:** If a T2 Mac powers off uncleanly (forced power-off, freeze, kernel panic, or empty battery), the T2 Secure Enclave can stay wedged and the next Tahoe boot may panic with `sks timeout strike`. Simply boot **native macOS Recovery** (`Command+R`, without OpenCore) and choose **Apple menu -> Restart** — you do **not** need to run `nvram -c` or reset NVRAM (`Option+Command+P+R`), so Wi-Fi, audio, and boot preferences remain intact ([BridgePatcher #1096](https://github.com/bridgepatcher/BridgePatcher/issues/1096)). OpenCore's own **Reset NVRAM** and **Shut Down** entries do not clear this wedged state; only fall back to `nvram -c` in Recovery Terminal if booting native Recovery and restarting does not clear it.
+
 ## Boot Arguments
 
 - `-t2tahoefixupoff` / `-t2off`: Disable the kext.
@@ -104,7 +106,7 @@ To update `T2TahoeFixup.kext` (or test a prerelease/CI build) on an existing Bri
 
 ## Companion SSV-Safe Wi-Fi Kexts (`wifi/`)
 
-Status: `BCM4355` (`pci14e4,43dc`, `C-4355__s-C1`: `MacBookAir8,1`, `MacBookAir8,2`) is hardware-verified on `MacBookAir8,2` running macOS Tahoe 26.7.3 (Wi-Fi, Bluetooth coexistence, and sleep/wake with SSV intact). `BCM4377b` (`pci14e4,4488`, `C-4377__s-B3`: `MacBookPro15,4`, `MacBookPro16,3`, `MacBookAir9,1`) is hardware-verified on `MacBookAir9,1` running macOS Tahoe 26.7.3 with donor firmware from macOS Sequoia `15.7.7` (`24G720`, `wifi/manifests/c-4377-s-b3.json`; tracking issue: https://github.com/bridgepatcher/BridgePatcher/issues/1020).
+Status: `BCM4355` (`pci14e4,43dc`, `C-4355__s-C1`: `MacBookAir8,1`, `MacBookAir8,2`) is hardware-verified on `MacBookAir8,2` running macOS Tahoe 26.7.3 (Wi-Fi, Bluetooth coexistence, and sleep/wake with SSV intact). `BCM4377b` (`pci14e4,4488`, `C-4377__s-B3`: `MacBookPro15,4`, `MacBookPro16,3`, `MacBookAir9,1`) is hardware-verified on `MacBookAir9,1` (macOS Tahoe 26.7.3) and `MacBookPro15,4` ([BridgePatcher #519](https://github.com/orgs/bridgepatcher/discussions/519)) with donor firmware from macOS Sequoia `15.7.7` (`24G720`, `wifi/manifests/c-4377-s-b3.json`; tracking issue: https://github.com/bridgepatcher/BridgePatcher/issues/1020). BridgePatcher `4.0.0 beta 8` and newer (`Stage T2 Wi-Fi Firmware` -> `Fetch from Apple (~60 MB)` / `Choose Installer...`, [BridgePatcher #1107](https://github.com/bridgepatcher/BridgePatcher/pull/1107)) can fetch or extract and verify these firmware sets automatically without modifying `/System`.
 
 For the five dropped T2 models whose Broadcom PCI IDs and firmware were removed in macOS Tahoe (`BCM4355` `pci14e4,43dc`: `MacBookAir8,1`, `MacBookAir8,2`; `BCM4377b` `pci14e4,4488`: `MacBookPro15,4`, `MacBookPro16,3`, `MacBookAir9,1`), `wifi/` provides:
 
