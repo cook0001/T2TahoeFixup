@@ -149,3 +149,7 @@ See [TESTING.md](TESTING.md) for the RC prerelease testing protocol, the read-on
 - **Matteo Iaccarino (`@matteoiacca`)**: Original creator and author of `T2TahoeFixup` (`1.0.x`), including the initial dropped-T2 Lilu hooking design, boot arguments, and `org.t2tahoefixup.T2TahoeFixup` bundle specification.
 - **Daniel Cook (`@cook0001`)**: `1.1.x` open-source implementation, `BuildManifest.plist` identity-cloning engine, `AppleEFINVRAM` and native SEP/`board-id` handling, and companion SSV-safe Wi-Fi kexts (`T2WLANInjector.kext` and `T2WLANHashstore.kext`).
 - **Yan Zhaltkevich (`@yan-zhaltkevich`)**: Manifest parser unit tests and Stage 2 audit.
+
+## Support
+
+Optional support is welcome via [GitHub Sponsors](https://github.com/sponsors/cook0001) or [Ko-fi](https://ko-fi.com/patchcraft).
