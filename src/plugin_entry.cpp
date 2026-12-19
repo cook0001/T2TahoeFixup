@@ -82,6 +82,8 @@ void processKernel(KernelPatcher &patcher) {
 		return;
 	}
 
+	t2fixup::logActiveTargetProfile();
+
 	if (t2fixup::state.noApBoardFix) {
 		kextList[1].switchOff();
 		kextList[3].switchOff();

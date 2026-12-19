@@ -903,6 +903,172 @@ void testHashVerifiedManifestPaths() {
 	assert(!isHashVerifiedManifestPath(nullptr));
 }
 
+void testTargetIdentityProfiles() {
+	using t2fixup::TargetIdentityProfile;
+	using t2fixup::resolveTargetProfileByBoardId;
+	using t2fixup::resolveTargetProfileByBridgeModel;
+	using t2fixup::resolveTargetProfileForDroppedApBoardId;
+	using t2fixup::resolveTargetProfileForDroppedBoardId;
+	using t2fixup::resolveTargetProfileForDroppedBridgeModel;
+
+	struct ExpectedMapping {
+		uint32_t droppedApBoardId;
+		const char *droppedBridge;
+		const char *droppedBoardId;
+		const char *targetModel;
+		const char *targetBoardId;
+		const char *targetBridge;
+		uint32_t targetApBoardId;
+	};
+
+	constexpr ExpectedMapping kCases[] = {
+		{ 0x0B, "j680ap",  "Mac-937A206F2EE63C01", "MacBookPro16,1", "Mac-E1008331FDC96864", "j152fap", 0x3A },
+		{ 0x07, "j780ap",  "Mac-1E7E29AD0135F9BC", "MacBookPro16,1", "Mac-E1008331FDC96864", "j152fap", 0x3A },
+		{ 0x0C, "j132ap",  "Mac-827FB448E656EC26", "MacBookPro16,2", "Mac-5F9802EFE386AA28", "j214kap", 0x3E },
+		{ 0x18, "j213ap",  "Mac-53FDB3D8DB8CA971", "MacBookPro16,2", "Mac-5F9802EFE386AA28", "j214kap", 0x3E },
+		{ 0x3B, "j223ap",  "Mac-E7203C0F68AA0004", "MacBookPro16,2", "Mac-5F9802EFE386AA28", "j214kap", 0x3E },
+		{ 0x17, "j140kap", "Mac-827FAC58A8FDFA22", "MacBookPro16,2", "Mac-5F9802EFE386AA28", "j214kap", 0x3E },
+		{ 0x37, "j140aap", "Mac-226CB3C6A851A671", "MacBookPro16,2", "Mac-5F9802EFE386AA28", "j214kap", 0x3E },
+		{ 0x3F, "j230kap", "Mac-0CFF9C7C2B63DF8D", "MacBookPro16,2", "Mac-5F9802EFE386AA28", "j214kap", 0x3E },
+		{ 0x0A, "j137ap",  "Mac-7BA5B2D9E42DDD94", "iMac20,2",       "Mac-AF89B6D9451A490B", "j185fap", 0x23 },
+		{ 0x0E, "j174ap",  "Mac-7BA5B2DFE22DDD8C", "iMac20,1",       "Mac-CFF7D910A743CAAF", "j185ap",  0x22 },
+	};
+
+	for (const auto &c : kCases) {
+		const TargetIdentityProfile *byAp = resolveTargetProfileForDroppedApBoardId(c.droppedApBoardId);
+		const TargetIdentityProfile *byBridge = resolveTargetProfileForDroppedBridgeModel(c.droppedBridge, strlen(c.droppedBridge));
+		const TargetIdentityProfile *byBoard = resolveTargetProfileForDroppedBoardId(c.droppedBoardId, strlen(c.droppedBoardId));
+		assert(byAp != nullptr && byBridge != nullptr && byBoard != nullptr);
+		assert(byAp == byBridge && byBridge == byBoard);
+		assert(strcmp(byAp->model, c.targetModel) == 0);
+		assert(strcmp(byAp->boardId, c.targetBoardId) == 0);
+		assert(strcmp(byAp->bridgeModel, c.targetBridge) == 0);
+		assert(byAp->apBoardId == c.targetApBoardId);
+	}
+
+	// Trailing NULs and mixed case from IODeviceTree/NVRAM OSData buffers.
+	const TargetIdentityProfile *imacUpper = resolveTargetProfileForDroppedBridgeModel("J137AP\0\0", 8);
+	assert(imacUpper != nullptr && strcmp(imacUpper->bridgeModel, "j185fap") == 0);
+	const TargetIdentityProfile *miniLower = resolveTargetProfileForDroppedBoardId("mac-7ba5b2dfe22ddd8c\0", 21);
+	assert(miniLower != nullptr && strcmp(miniLower->bridgeModel, "j185ap") == 0);
+
+	// Explicit override resolution by bridge model and board ID.
+	const TargetIdentityProfile *macPro = resolveTargetProfileByBridgeModel("j160ap");
+	assert(macPro != nullptr && strcmp(macPro->model, "MacPro7,1") == 0 &&
+	       strcmp(macPro->boardId, "Mac-27AD2F918AE68F61") == 0 && macPro->apBoardId == 0x0F);
+	const TargetIdentityProfile *mbp164 = resolveTargetProfileByBridgeModel("J215AP");
+	assert(mbp164 != nullptr && strcmp(mbp164->model, "MacBookPro16,4") == 0 &&
+	       strcmp(mbp164->boardId, "Mac-A61BADE1FDAD7B05") == 0 && mbp164->apBoardId == 0x38);
+	const TargetIdentityProfile *imac201 = resolveTargetProfileByBoardId("mac-cff7d910a743caaf");
+	assert(imac201 != nullptr && strcmp(imac201->model, "iMac20,1") == 0 &&
+	       strcmp(imac201->bridgeModel, "j185ap") == 0 && imac201->apBoardId == 0x22);
+	const TargetIdentityProfile *mbp162ByBoard = resolveTargetProfileByBoardId("Mac-5F9802EFE386AA28");
+	assert(mbp162ByBoard != nullptr && strcmp(mbp162ByBoard->bridgeModel, "j214kap") == 0 &&
+	       mbp162ByBoard->apBoardId == 0x3E);
+	const TargetIdentityProfile *legacy = resolveTargetProfileByBridgeModel("x86legacyap");
+	assert(legacy != nullptr && strcmp(legacy->model, "MacBookPro16,2") == 0 && legacy->apBoardId == 0xF0);
+	const TargetIdentityProfile *j214 = resolveTargetProfileByBridgeModel("j214ap");
+	assert(j214 != nullptr && strcmp(j214->model, "MacBookPro16,2") == 0 && j214->apBoardId == 0x1E);
+
+	// Native/unknown inputs must return nullptr.
+	assert(resolveTargetProfileForDroppedApBoardId(0x3E) == nullptr);
+	assert(resolveTargetProfileForDroppedApBoardId(0x0F) == nullptr);
+	assert(resolveTargetProfileForDroppedBridgeModel("j214kap", 7) == nullptr);
+	assert(resolveTargetProfileForDroppedBridgeModel("j137ap", 4) == nullptr);
+	assert(resolveTargetProfileForDroppedBridgeModel(nullptr, 0) == nullptr);
+	assert(resolveTargetProfileForDroppedBoardId("Mac-5F9802EFE386AA28", 20) == nullptr);
+	assert(resolveTargetProfileForDroppedBoardId("\0", 1) == nullptr);
+	assert(resolveTargetProfileByBridgeModel("j214") == nullptr);
+	assert(resolveTargetProfileByBridgeModel("") == nullptr);
+	assert(resolveTargetProfileByBridgeModel(nullptr) == nullptr);
+	assert(resolveTargetProfileByBoardId("Mac-0000000000000000") == nullptr);
+	assert(resolveTargetProfileByBoardId(nullptr) == nullptr);
+}
+
+void testInstallerSysctlProcessPolicy() {
+	using t2fixup::isInstallerSysctlProcess;
+
+	// Installer, OTA, Bootability, Ramrod, Cryptex, and NRD targets must match.
+	assert(isInstallerSysctlProcess("com.apple.MobileSoftwareUpdate.UpdateBrainService"));
+	assert(isInstallerSysctlProcess("com.apple.MobileSoftwareUpdate.CleanupPreparePathService"));
+	assert(isInstallerSysctlProcess("com.apple.MobileSoftwareUpdate.CryptegraftService"));
+	assert(isInstallerSysctlProcess("com.apple.MobileSoftwareUpdate.U")); // 32-char p_name
+	assert(isInstallerSysctlProcess("com.apple.MobileSoftwareUpdate.C")); // 32-char p_name
+	assert(isInstallerSysctlProcess("com.apple.NRD.UpdateBrainService"));
+	assert(isInstallerSysctlProcess("com.apple.mobile.softwareupdated"));
+	assert(isInstallerSysctlProcess("NRDUpdated"));
+	assert(isInstallerSysctlProcess("UpdateBrainService"));
+	assert(isInstallerSysctlProcess("UpdateBrain"));
+	assert(isInstallerSysctlProcess("CleanupPreparePathService"));
+	assert(isInstallerSysctlProcess("CryptegraftService"));
+	assert(isInstallerSysctlProcess("Cryptegraft"));
+	assert(isInstallerSysctlProcess("cryptegraft"));
+	assert(isInstallerSysctlProcess("OSInstaller"));
+	assert(isInstallerSysctlProcess("osinstallersetupd"));
+	assert(isInstallerSysctlProcess("osinstallersetup")); // 16-char p_comm
+	assert(isInstallerSysctlProcess("OSISetup"));
+	assert(isInstallerSysctlProcess("startosinstall"));
+	assert(isInstallerSysctlProcess("installer"));
+	assert(isInstallerSysctlProcess("Installer Progress"));
+	assert(isInstallerSysctlProcess("Installer Progre")); // 16-char p_comm
+	assert(isInstallerSysctlProcess("softwareupdated"));
+	assert(isInstallerSysctlProcess("InstallAssistant"));
+	assert(isInstallerSysctlProcess("system_installd"));
+	assert(isInstallerSysctlProcess("installd"));
+	assert(isInstallerSysctlProcess("OSUpdateAssistant"));
+	assert(isInstallerSysctlProcess("OSUpdateAssistan")); // 16-char p_comm
+	assert(isInstallerSysctlProcess("osupdateassistd"));
+	assert(isInstallerSysctlProcess("osupdateassist"));
+	assert(isInstallerSysctlProcess("macOS Update Assistant"));
+	assert(isInstallerSysctlProcess("macOS Update Ass")); // 16-char p_comm
+	assert(isInstallerSysctlProcess("macOS-Updateassistent"));
+	assert(isInstallerSysctlProcess("macOS-Updateassi")); // 16-char p_comm
+	assert(isInstallerSysctlProcess("macOS-Updateass"));
+	assert(isInstallerSysctlProcess("mobileassetd"));
+	assert(isInstallerSysctlProcess("Install macOS Tahoe"));
+	assert(isInstallerSysctlProcess("bootinstalld"));
+	assert(isInstallerSysctlProcess("ramrod"));
+	assert(isInstallerSysctlProcess("cryptexd"));
+	assert(isInstallerSysctlProcess("cryptexctl"));
+
+	// Firmware updaters, T2 comms, runtime audio/Siri, Safari/WebKit, diagnostics,
+	// shells, and unrelated com.apple.Mobile* daemons must never match.
+	assert(!isInstallerSysctlProcess("bridgeOSUpdate"));
+	assert(!isInstallerSysctlProcess("bridgeosupdated"));
+	assert(!isInstallerSysctlProcess("bosUpdateProxy"));
+	assert(!isInstallerSysctlProcess("bosreporter"));
+	assert(!isInstallerSysctlProcess("boswatcher"));
+	assert(!isInstallerSysctlProcess("FirmwareUpdateLauncher"));
+	assert(!isInstallerSysctlProcess("FirmwareUpdateLa"));
+	assert(!isInstallerSysctlProcess("efiupdater"));
+	assert(!isInstallerSysctlProcess("remoted"));
+	assert(!isInstallerSysctlProcess("eoshostd"));
+	assert(!isInstallerSysctlProcess("multiversed"));
+	assert(!isInstallerSysctlProcess("xartstorageremoted"));
+	assert(!isInstallerSysctlProcess("com.apple.Mobile"));
+	assert(!isInstallerSysctlProcess("com.apple.MobileAsset.DownloadService.Builtin"));
+	assert(!isInstallerSysctlProcess("com.apple.MobileAsset.AssetServ"));
+	assert(!isInstallerSysctlProcess("com.apple.MobileInstallationHelperService"));
+	assert(!isInstallerSysctlProcess("Safari"));
+	assert(!isInstallerSysctlProcess("com.apple.WebKit.WebContent"));
+	assert(!isInstallerSysctlProcess("launchd"));
+	assert(!isInstallerSysctlProcess("kernel_task"));
+	assert(!isInstallerSysctlProcess("coreaudiod"));
+	assert(!isInstallerSysctlProcess("assistantd"));
+	assert(!isInstallerSysctlProcess("installer-core"));
+	assert(!isInstallerSysctlProcess("installerauthagent"));
+	assert(!isInstallerSysctlProcess("installerdiagd"));
+	assert(!isInstallerSysctlProcess("installerdiagwatcher"));
+	assert(!isInstallerSysctlProcess("cryptexctl.research"));
+	assert(!isInstallerSysctlProcess("Install macOSFake"));
+	assert(!isInstallerSysctlProcess("sysctl"));
+	assert(!isInstallerSysctlProcess("ioreg"));
+	assert(!isInstallerSysctlProcess("nvram"));
+	assert(!isInstallerSysctlProcess("zsh"));
+	assert(!isInstallerSysctlProcess(""));
+	assert(!isInstallerSysctlProcess(nullptr));
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -921,6 +1087,8 @@ int main(int argc, char **argv) {
 	testHashVerifiedManifestPaths();
 	testWifiFirmwareRedirectPolicy();
 	testDroppedWifiModelPolicy();
+	testTargetIdentityProfiles();
+	testInstallerSysctlProcessPolicy();
 	printf("All synthetic manifest tests passed.\n");
 
 	if (argc >= 3 && strcmp(argv[1], "--patch-file") == 0) {

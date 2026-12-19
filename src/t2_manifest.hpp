@@ -52,6 +52,13 @@ bool formatShadowManifestPath(const char *dir, size_t slotIdx, char *outPath, si
 
 constexpr uint32_t kDefaultTargetApBoardId = 0x3E; // j214kap (MacBookPro16,2)
 
+struct TargetIdentityProfile {
+	const char *model;
+	const char *boardId;
+	const char *bridgeModel;
+	uint32_t apBoardId;
+};
+
 enum class SecureBootNvramVar : uint8_t {
 	None,
 	ApBoardID,
@@ -60,12 +67,18 @@ enum class SecureBootNvramVar : uint8_t {
 };
 
 SecureBootNvramVar classifySecureBootNvramKey(const char *key);
+const TargetIdentityProfile *resolveTargetProfileByBridgeModel(const char *bridgeModel);
+const TargetIdentityProfile *resolveTargetProfileByBoardId(const char *boardId);
+const TargetIdentityProfile *resolveTargetProfileForDroppedApBoardId(uint32_t boardId);
+const TargetIdentityProfile *resolveTargetProfileForDroppedBridgeModel(const char *model, size_t len);
+const TargetIdentityProfile *resolveTargetProfileForDroppedBoardId(const char *boardId, size_t len);
 uint32_t resolveTargetApBoardId(const char *bridgeModel);
 bool isDroppedApBoardId(uint32_t boardId);
 bool isDroppedBridgeModel(const char *model, size_t len);
 bool isDroppedWifiApBoardId(uint32_t boardId);
 bool isDroppedWifiBridgeModel(const char *model, size_t len);
 bool isDroppedWifiBoardId(const char *boardId, size_t len);
+bool isInstallerSysctlProcess(const char *procName);
 bool isApBoardIdSpoofProcess(const char *procName);
 bool isBuildManifestPatchProcess(const char *procName);
 bool isStage1UnarchiveProcess(const char *procName);

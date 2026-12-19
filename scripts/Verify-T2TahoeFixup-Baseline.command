@@ -198,6 +198,7 @@ MACOS_BUILD="$(sw_vers -buildVersion 2>/dev/null || print -rn -- "unknown")"
 DARWIN_RELEASE="$(uname -r 2>/dev/null || print -rn -- "0.0.0")"
 DARWIN_MAJOR="${DARWIN_RELEASE%%.*}"
 HW_MODEL="$(sysctl -n hw.model 2>/dev/null || print -rn -- "unknown")"
+HW_TARGET="$(sysctl -n hw.target 2>/dev/null || print -rn -- "")"
 HV_VMM_PRESENT="$(sysctl -n kern.hv_vmm_present 2>/dev/null || print -rn -- "unknown")"
 
 IODT_ROOT="$(ioreg -p IODeviceTree -d 2 -r -n / 2>/dev/null || true)"
@@ -226,6 +227,7 @@ HAS_T2_FORCE=0
 HAS_T2_ACM_FALLBACK=0
 HAS_T2_NO_ACM=0
 HAS_T2_SPOOF_BOARD=0
+HAS_T2_SPOOF_BRIDGE=0
 HAS_T2_NO_APBOARD=0
 HAS_T2_NO_VFS=0
 for tok in ${(z)BOOT_ARGS_RAW}; do
@@ -236,6 +238,7 @@ for tok in ${(z)BOOT_ARGS_RAW}; do
     -t2acmfallback) HAS_T2_ACM_FALLBACK=1; FILTERED_ARGS+=("$tok") ;;
     -t2noacmfix) HAS_T2_NO_ACM=1; FILTERED_ARGS+=("$tok") ;;
     -t2spoofboard) HAS_T2_SPOOF_BOARD=1; FILTERED_ARGS+=("$tok") ;;
+    -t2spoofbridge) HAS_T2_SPOOF_BRIDGE=1; FILTERED_ARGS+=("$tok") ;;
     -t2noapboardfix) HAS_T2_NO_APBOARD=1; FILTERED_ARGS+=("$tok") ;;
     -t2novfs) HAS_T2_NO_VFS=1; FILTERED_ARGS+=("$tok") ;;
     -t2*|t2tahoe-*|-lilu*|lilucpu=*|-v|keepsyms=*|debug=*|amfi=*|ipc_control_port_options=*)
@@ -400,6 +403,23 @@ else
   record_check "native_board_id" "PASS" "board-id=${BOARD_ID:-unknown} (X86PP=${HAS_X86PP} AGPM=${HAS_AGPM})"
 fi
 
+# 5b. Native bridge-model & hw.target preservation
+if [[ "$HOST_CLASS" == "dropped_t2" ]]; then
+  if [[ "$HAS_T2_SPOOF_BRIDGE" -eq 1 ]]; then
+    record_check "native_bridge_model" "WARN" "-t2spoofbridge active (bridge-model=${BRIDGE_MODEL:-empty}, hw.target=${HW_TARGET:-empty})"
+  elif [[ -n "$BRIDGE_MODEL" && -z "$(model_from_dropped_bridge "$BRIDGE_MODEL")" ]]; then
+    record_check "native_bridge_model" "FAIL" "bridge-model is ${BRIDGE_MODEL} (expected native dropped bridge-model without -t2spoofbridge)"
+  elif [[ -n "$HW_TARGET" && -z "$(model_from_dropped_bridge "$HW_TARGET")" ]]; then
+    record_check "native_bridge_model" "FAIL" "hw.target is ${HW_TARGET} (expected native dropped target without -t2spoofbridge)"
+  elif [[ -n "$BRIDGE_MODEL" || -n "$HW_TARGET" ]]; then
+    record_check "native_bridge_model" "PASS" "Native bridge-model=${BRIDGE_MODEL:-n/a}, hw.target=${HW_TARGET:-n/a} preserved"
+  else
+    record_check "native_bridge_model" "WARN" "bridge-model and hw.target empty in IODeviceTree"
+  fi
+else
+  record_check "native_bridge_model" "PASS" "bridge-model=${BRIDGE_MODEL:-n/a}, hw.target=${HW_TARGET:-n/a}"
+fi
+
 # 6. Hardware SEP / ACM preservation (1.1.8 invariant)
 ACM_HOOKED=0
 if [[ "$T2_LOGS" == *"Hooked ACMKernelUtils::getEOSDeviceType"* ]]; then
@@ -460,7 +480,7 @@ for id in "${CHECK_IDS[@]}"; do
 done
 
 WORKAROUND_ACTIVE=0
-if [[ "$HAS_T2_ACM_FALLBACK" -eq 1 || "$HAS_T2_SPOOF_BOARD" -eq 1 || "$HAS_T2_FORCE" -eq 1 ]]; then
+if [[ "$HAS_T2_ACM_FALLBACK" -eq 1 || "$HAS_T2_SPOOF_BOARD" -eq 1 || "$HAS_T2_SPOOF_BRIDGE" -eq 1 || "$HAS_T2_FORCE" -eq 1 ]]; then
   WORKAROUND_ACTIVE=1
 fi
 
@@ -478,7 +498,7 @@ for id in "${CHECK_IDS[@]}"; do
   CHECKS_JSON="${CHECKS_JSON}\"${id}\":{\"status\":\"$(json_escape "${CHECK_STATUS[$id]}")\",\"detail\":\"$(json_escape "${CHECK_DETAIL[$id]}")\"}"
 done
 
-JSON_PAYLOAD="{\"schema\":1,\"cycle_tag\":\"$(json_escape "$CYCLE_TAG")\",\"verdict\":\"${VERDICT}\",\"host_class\":\"${HOST_CLASS}\",\"model\":\"$(json_escape "$DETECTED_MODEL")\",\"hw_model\":\"$(json_escape "$HW_MODEL")\",\"board_id\":\"$(json_escape "$BOARD_ID")\",\"bridge_model\":\"$(json_escape "$BRIDGE_MODEL")\",\"ap_board_id\":\"$(json_escape "$AP_BOARD_ID")\",\"secure_boot_policy\":\"$(json_escape "$SB_POLICY")\",\"macos_version\":\"$(json_escape "$MACOS_VERSION")\",\"macos_build\":\"$(json_escape "$MACOS_BUILD")\",\"darwin_release\":\"$(json_escape "$DARWIN_RELEASE")\",\"kext_version\":\"$(json_escape "$T2_VER")\",\"lilu_version\":\"$(json_escape "$LILU_VER")\",\"boot_args\":\"$(json_escape "$BOOT_ARGS_SUMMARY")\",\"checks\":{${CHECKS_JSON}}}"
+JSON_PAYLOAD="{\"schema\":1,\"cycle_tag\":\"$(json_escape "$CYCLE_TAG")\",\"verdict\":\"${VERDICT}\",\"host_class\":\"${HOST_CLASS}\",\"model\":\"$(json_escape "$DETECTED_MODEL")\",\"hw_model\":\"$(json_escape "$HW_MODEL")\",\"hw_target\":\"$(json_escape "$HW_TARGET")\",\"board_id\":\"$(json_escape "$BOARD_ID")\",\"bridge_model\":\"$(json_escape "$BRIDGE_MODEL")\",\"ap_board_id\":\"$(json_escape "$AP_BOARD_ID")\",\"secure_boot_policy\":\"$(json_escape "$SB_POLICY")\",\"macos_version\":\"$(json_escape "$MACOS_VERSION")\",\"macos_build\":\"$(json_escape "$MACOS_BUILD")\",\"darwin_release\":\"$(json_escape "$DARWIN_RELEASE")\",\"kext_version\":\"$(json_escape "$T2_VER")\",\"lilu_version\":\"$(json_escape "$LILU_VER")\",\"boot_args\":\"$(json_escape "$BOOT_ARGS_SUMMARY")\",\"checks\":{${CHECKS_JSON}}}"
 
 build_markdown() {
   print -r -- "<!-- t2fixup-baseline:start -->"
@@ -486,7 +506,7 @@ build_markdown() {
   print -r -- ""
   print -r -- "- **Verdict**: \`${VERDICT}\`"
   [[ -n "$CYCLE_TAG" ]] && print -r -- "- **Cycle Tag**: \`$(sanitize_cell "$CYCLE_TAG")\`"
-  print -r -- "- **Model**: \`$(sanitize_cell "$DETECTED_MODEL")\` (\`${HOST_CLASS}\`, \`hw.model=$(sanitize_cell "$HW_MODEL")\`, \`board-id=$(sanitize_cell "${BOARD_ID:-unknown}")\`)"
+  print -r -- "- **Model**: \`$(sanitize_cell "$DETECTED_MODEL")\` (\`${HOST_CLASS}\`, \`hw.model=$(sanitize_cell "$HW_MODEL")\`, \`hw.target=$(sanitize_cell "${HW_TARGET:-n/a}")\`, \`board-id=$(sanitize_cell "${BOARD_ID:-unknown}")\`, \`bridge-model=$(sanitize_cell "${BRIDGE_MODEL:-n/a}")\`)"
   print -r -- "- **macOS**: \`$(sanitize_cell "$MACOS_VERSION") (${MACOS_BUILD})\` / Darwin \`$(sanitize_cell "$DARWIN_RELEASE")\`"
   print -r -- "- **Kexts**: \`T2TahoeFixup $(sanitize_cell "$T2_VER")\` / \`Lilu $(sanitize_cell "$LILU_VER")\`"
   print -r -- "- **Boot Args (filtered)**: \`$(sanitize_cell "$BOOT_ARGS_SUMMARY")\`"

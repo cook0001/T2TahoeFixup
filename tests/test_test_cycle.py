@@ -31,8 +31,9 @@ def build_mock_t2_env(
     root: Path,
     *,
     hw_model: str = "MacBookPro15,4",
+    hw_target: str | None = None,
     board_id: str = "Mac-53FDB3D8DB8CA971",
-    bridge_model: str = "j214kap",
+    bridge_model: str = "j213ap",
     ap_board_nvram: str = "%18%00%00%00",
     sb_hw_model: str = "j213ap%00",
     sb_policy: str = "%00",
@@ -44,6 +45,8 @@ def build_mock_t2_env(
     t2_logs: str = "2026-12-11 kernel: t2fixup: Kernel initialization complete",
     ioservices: set[str] | None = None,
 ) -> dict[str, str]:
+    if hw_target is None:
+        hw_target = bridge_model.upper()
     if ioservices is None:
         ioservices = {
             "X86PlatformPlugin",
@@ -65,6 +68,7 @@ def build_mock_t2_env(
         bin_dir,
         "sysctl",
         f'if [ "$2" = "hw.model" ]; then echo "{hw_model}"; '
+        f'elif [ "$2" = "hw.target" ]; then echo "{hw_target}"; '
         f'elif [ "$2" = "kern.hv_vmm_present" ]; then echo "{hv_vmm}"; fi',
     )
 
@@ -149,6 +153,7 @@ class TestBaselineCommand(unittest.TestCase):
                 Path(td),
                 hw_model="MacBookPro16,2",  # spoofed SMBIOS model
                 board_id="Mac-0CFF9C7C2B63DF8D",
+                bridge_model="j230kap",
                 ap_board_nvram="?%00%00%00",
                 sb_hw_model="j230kap%00",
             )
@@ -165,11 +170,48 @@ class TestBaselineCommand(unittest.TestCase):
             self.assertEqual(parsed["verdict"], "PASS")
             self.assertEqual(parsed["host_class"], "dropped_t2")
             self.assertEqual(parsed["model"], "MacBookAir9,1")
+            self.assertEqual(parsed["hw_target"], "J230KAP")
             self.assertEqual(parsed["ap_board_id"], "0x3f")
             self.assertEqual(parsed["checks"]["native_board_id"]["status"], "PASS")
+            self.assertEqual(parsed["checks"]["native_bridge_model"]["status"], "PASS")
             self.assertEqual(parsed["checks"]["hardware_sep"]["status"], "PASS")
             self.assertEqual(parsed["checks"]["nvram_hygiene"]["status"], "PASS")
             self.assertEqual(parsed["checks"]["scoped_spoof_isolation"]["status"], "PASS")
+
+    @unittest.skipUnless(shutil.which("zsh"), "zsh required to run baseline command")
+    def test_detects_bridge_model_overwrite_and_accepts_opt_in_workaround(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            env = build_mock_t2_env(
+                Path(td),
+                bridge_model="j214kap",  # overwritten without -t2spoofbridge
+            )
+            proc = subprocess.run(
+                ["zsh", str(BASELINE_SCRIPT), "--tag", "v1.2.1-rc.1", "--json-only"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            parsed = json.loads(proc.stdout)
+            self.assertEqual(parsed["verdict"], "FAIL")
+            self.assertEqual(parsed["checks"]["native_bridge_model"]["status"], "FAIL")
+
+        with tempfile.TemporaryDirectory() as td:
+            env = build_mock_t2_env(
+                Path(td),
+                bridge_model="j214kap",
+                boot_args="-v -t2dbg -t2spoofbridge",
+            )
+            proc = subprocess.run(
+                ["zsh", str(BASELINE_SCRIPT), "--tag", "v1.2.1-rc.1", "--json-only"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            parsed = json.loads(proc.stdout)
+            self.assertEqual(parsed["verdict"], "PASS_WITH_WORKAROUND")
+            self.assertEqual(parsed["checks"]["native_bridge_model"]["status"], "WARN")
 
     @unittest.skipUnless(shutil.which("zsh"), "zsh required to run baseline command")
     def test_detects_board_id_overwrite_and_nvram_leak(self) -> None:
@@ -198,6 +240,7 @@ class TestBaselineCommand(unittest.TestCase):
                 Path(td),
                 hw_model="MacBookPro16,2",
                 board_id="Mac-5F9802EFE386AA28",
+                bridge_model="j214kap",
                 ap_board_nvram=">%00%00%00",
                 sb_hw_model="j214kap%00",
                 t2_logs="2026-12-11 kernel: t2fixup: Genuine native Tahoe model MacBookPro16,2 (Mac-5F9802EFE386AA28); staying dormant",

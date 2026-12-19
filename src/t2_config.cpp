@@ -41,6 +41,7 @@ namespace t2fixup {
 T2State state {
 	"j214kap",              // activeBridgeModel
 	"Mac-5F9802EFE386AA28", // activeBoardId
+	"MacBookPro16,2",       // activeModel
 	false,                  // isDebug
 	false,                  // isForced
 	false,                  // isDormant
@@ -50,6 +51,9 @@ T2State state {
 	false,                  // noApBoardFix
 	false,                  // noVfsFix
 	false,                  // spoofBoardId
+	false,                  // spoofBridgeModel
+	false,                  // hasCustomBridgeArg
+	false,                  // hasCustomBoardArg
 	false                   // noBtCoexFix
 };
 
@@ -69,40 +73,6 @@ constexpr NativeTahoeModel kNativeTahoeModels[] = {
 	{ "MacPro7,1",      "Mac-27AD2F918AE68F61" },
 };
 
-constexpr const char *kInstallerTargets[] = {
-	"osinstallersetupd",
-	"MobileSoftwareUpdate",
-	"OSInstaller",
-	"OSISetup",
-	"startosinstall",
-	"installer",
-	"UpdateBrain",
-	"softwareupdated",
-	"InstallAssistant",
-	"bridgeOSUpdate",
-	"bridgeosupdated",
-	"FirmwareUpdateLauncher",
-	"efiupdater",
-	"system_installd",
-	"installd",
-	"com.apple.Mobile",
-	"com.apple.MobileSoftwareUpdate.UpdateBrainService",
-	"UpdateBrainService",
-	"Cryptegraft",
-	"cryptegraft",
-	"remoted",
-	"eoshostd",
-	"Installer Progress",
-	"OSUpdateAssistant",
-	"osupdateassistd",
-	"osupdateassist",
-	"macOS Update Assistant",
-	"macOS-Updateassistent",
-	"macOS-Updateass",
-	"mobileassetd",
-	"Install macOS",
-};
-
 bool hasBootFlag(const char *arg) {
 	char dummy[8] {};
 	return PE_parse_boot_argn(arg, dummy, sizeof(dummy));
@@ -116,9 +86,40 @@ bool iequalsN(const char *a, const char *b, size_t n) {
 	return true;
 }
 
-void inspectT2FirmwareIdentity(bool &outDroppedT2, bool &outDroppedWifi) {
+void applyDetectedTargetProfile(const TargetIdentityProfile *profile) {
+	if (!profile)
+		return;
+
+	if (!state.hasCustomBridgeArg && !state.hasCustomBoardArg) {
+		strlcpy(state.activeBridgeModel, profile->bridgeModel, sizeof(state.activeBridgeModel));
+		strlcpy(state.activeBoardId, profile->boardId, sizeof(state.activeBoardId));
+		strlcpy(state.activeModel, profile->model, sizeof(state.activeModel));
+		return;
+	}
+
+	// Preserve coherent sibling pairs derived from an explicit t2tahoe-bridge= or
+	// t2tahoe-board= override; only fill fields that could not be resolved from it.
+	if (state.hasCustomBridgeArg && !state.hasCustomBoardArg) {
+		if (!resolveTargetProfileByBridgeModel(state.activeBridgeModel)) {
+			strlcpy(state.activeBoardId, profile->boardId, sizeof(state.activeBoardId));
+			strlcpy(state.activeModel, profile->model, sizeof(state.activeModel));
+		}
+		return;
+	}
+
+	if (!state.hasCustomBridgeArg && state.hasCustomBoardArg) {
+		if (!resolveTargetProfileByBoardId(state.activeBoardId)) {
+			strlcpy(state.activeBridgeModel, profile->bridgeModel, sizeof(state.activeBridgeModel));
+			strlcpy(state.activeModel, profile->model, sizeof(state.activeModel));
+		}
+	}
+}
+
+void inspectT2FirmwareIdentity(bool &outDroppedT2, bool &outDroppedWifi,
+                               const TargetIdentityProfile *&outProfile) {
 	outDroppedT2 = false;
 	outDroppedWifi = false;
+	outProfile = nullptr;
 
 	IORegistryEntry *options = IORegistryEntry::fromPath("/options", gIODTPlane);
 	if (!options)
@@ -133,6 +134,7 @@ void inspectT2FirmwareIdentity(bool &outDroppedT2, bool &outDroppedWifi) {
 				if (isDroppedApBoardId(boardId)) {
 					outDroppedT2 = true;
 					outDroppedWifi = isDroppedWifiApBoardId(boardId);
+					outProfile = resolveTargetProfileForDroppedApBoardId(boardId);
 					SYSLOG("t2fixup", "Dropped T2 firmware ApBoardID 0x%02x detected%s; staying active",
 					       boardId, outDroppedWifi ? " (dropped Wi-Fi model)" : "");
 				}
@@ -155,6 +157,7 @@ void inspectT2FirmwareIdentity(bool &outDroppedT2, bool &outDroppedWifi) {
 			if (bytes && len > 0 && isDroppedBridgeModel(bytes, len)) {
 				outDroppedT2 = true;
 				outDroppedWifi = isDroppedWifiBridgeModel(bytes, len);
+				outProfile = resolveTargetProfileForDroppedBridgeModel(bytes, len);
 				size_t printLen = len;
 				while (printLen > 0 && bytes[printLen - 1] == '\0')
 					--printLen;
@@ -182,22 +185,43 @@ void readBootArguments() {
 	state.noApBoardFix = hasBootFlag("-t2noapboardfix");
 	state.noVfsFix = hasBootFlag("-t2novfs");
 	state.spoofBoardId = hasBootFlag("-t2spoofboard");
+	state.spoofBridgeModel = hasBootFlag("-t2spoofbridge");
 	state.noBtCoexFix = hasBootFlag("-t2nobtcoexfix");
+	state.hasCustomBridgeArg = false;
+	state.hasCustomBoardArg = false;
+
+	strlcpy(state.activeBridgeModel, kDefaultBridgeModel, sizeof(state.activeBridgeModel));
+	strlcpy(state.activeBoardId, kDefaultBoardId, sizeof(state.activeBoardId));
+	strlcpy(state.activeModel, kDefaultSpoofModel, sizeof(state.activeModel));
 
 	char bridgeBuf[sizeof(state.activeBridgeModel)] {};
 	if (PE_parse_boot_argn("t2tahoe-bridge", bridgeBuf, sizeof(bridgeBuf)) && bridgeBuf[0] != '\0') {
+		state.hasCustomBridgeArg = true;
 		strlcpy(state.activeBridgeModel, bridgeBuf, sizeof(state.activeBridgeModel));
-	} else {
-		strlcpy(state.activeBridgeModel, kDefaultBridgeModel, sizeof(state.activeBridgeModel));
+		for (size_t i = 0; state.activeBridgeModel[i] != '\0'; ++i)
+			state.activeBridgeModel[i] = asciiLower(state.activeBridgeModel[i]);
 	}
-	for (size_t i = 0; state.activeBridgeModel[i] != '\0'; ++i)
-		state.activeBridgeModel[i] = asciiLower(state.activeBridgeModel[i]);
 
 	char boardBuf[sizeof(state.activeBoardId)] {};
 	if (PE_parse_boot_argn("t2tahoe-board", boardBuf, sizeof(boardBuf)) && boardBuf[0] != '\0') {
+		state.hasCustomBoardArg = true;
 		strlcpy(state.activeBoardId, boardBuf, sizeof(state.activeBoardId));
-	} else {
-		strlcpy(state.activeBoardId, kDefaultBoardId, sizeof(state.activeBoardId));
+	}
+
+	if (state.hasCustomBridgeArg) {
+		if (const TargetIdentityProfile *profile = resolveTargetProfileByBridgeModel(state.activeBridgeModel)) {
+			strlcpy(state.activeModel, profile->model, sizeof(state.activeModel));
+			if (!state.hasCustomBoardArg)
+				strlcpy(state.activeBoardId, profile->boardId, sizeof(state.activeBoardId));
+		} else if (state.hasCustomBoardArg) {
+			if (const TargetIdentityProfile *boardProfile = resolveTargetProfileByBoardId(state.activeBoardId))
+				strlcpy(state.activeModel, boardProfile->model, sizeof(state.activeModel));
+		}
+	} else if (state.hasCustomBoardArg) {
+		if (const TargetIdentityProfile *profile = resolveTargetProfileByBoardId(state.activeBoardId)) {
+			strlcpy(state.activeBridgeModel, profile->bridgeModel, sizeof(state.activeBridgeModel));
+			strlcpy(state.activeModel, profile->model, sizeof(state.activeModel));
+		}
 	}
 
 	if (state.isDormant)
@@ -205,9 +229,11 @@ void readBootArguments() {
 	else if (state.isForced)
 		SYSLOG("t2fixup", "Active mode forced via -t2tahoeforce boot-arg");
 
-	SYSLOG_COND(state.isDebug, "t2fixup", "Configuration: Bridge=%s Board=%s Forced=%d AcmFallback=%d SpoofBoardId=%d NoBtCoexFix=%d",
-	            state.activeBridgeModel, state.activeBoardId, state.isForced ? 1 : 0,
-	            state.noAcmFix ? 0 : 1, state.spoofBoardId ? 1 : 0, state.noBtCoexFix ? 1 : 0);
+	SYSLOG_COND(state.isDebug, "t2fixup",
+	            "Configuration: Model=%s Bridge=%s Board=%s Forced=%d AcmFallback=%d SpoofBridge=%d SpoofBoardId=%d NoBtCoexFix=%d",
+	            state.activeModel, state.activeBridgeModel, state.activeBoardId, state.isForced ? 1 : 0,
+	            state.noAcmFix ? 0 : 1, state.spoofBridgeModel ? 1 : 0, state.spoofBoardId ? 1 : 0,
+	            state.noBtCoexFix ? 1 : 0);
 }
 
 void checkNativeSupport() {
@@ -218,13 +244,16 @@ void checkNativeSupport() {
 
 	// T2 firmware protects Apple Secure Boot NVRAM variables from OpenCore SetVariable
 	// overrides, so check them first before trusting spoofable SMBIOS model/board-id.
-	// Detect dropped-Wi-Fi models before any -t2tahoeforce return and before
-	// injectDeviceTreeProperties() rewrites IODeviceTree:/board-id.
+	// Detect dropped-Wi-Fi models and matched sibling target before any -t2tahoeforce
+	// return and before injectDeviceTreeProperties() runs.
 	bool droppedT2 = false;
 	bool droppedWifi = false;
-	inspectT2FirmwareIdentity(droppedT2, droppedWifi);
+	const TargetIdentityProfile *detectedProfile = nullptr;
+	inspectT2FirmwareIdentity(droppedT2, droppedWifi, detectedProfile);
 	if (droppedWifi)
 		state.isDroppedWifiModel = true;
+	if (detectedProfile)
+		applyDetectedTargetProfile(detectedProfile);
 	if (droppedT2)
 		return;
 
@@ -240,6 +269,8 @@ void checkNativeSupport() {
 	if (boardData && boardData->getLength() > 0) {
 		boardStr = static_cast<const char *>(boardData->getBytesNoCopy());
 		boardLen = strnlen(boardStr, boardData->getLength());
+		if (const TargetIdentityProfile *boardProfile = resolveTargetProfileForDroppedBoardId(boardStr, boardLen))
+			applyDetectedTargetProfile(boardProfile);
 		if (isDroppedWifiBoardId(boardStr, boardLen)) {
 			state.isDroppedWifiModel = true;
 			SYSLOG("t2fixup", "Dropped Wi-Fi board-id %.*s detected",
@@ -287,6 +318,13 @@ void checkNativeSupport() {
 	root->release();
 }
 
+void logActiveTargetProfile() {
+	SYSLOG("t2fixup", "Active target profile: Model=%s Bridge=%s Board=%s ApBoardID=0x%02x (SpoofBridge=%d SpoofBoard=%d)",
+	       state.activeModel, state.activeBridgeModel, state.activeBoardId,
+	       resolveTargetApBoardId(state.activeBridgeModel),
+	       state.spoofBridgeModel ? 1 : 0, state.spoofBoardId ? 1 : 0);
+}
+
 bool isNativeTahoeBoardId(const char *boardId, size_t len) {
 	if (!boardId)
 		return false;
@@ -298,23 +336,7 @@ bool isNativeTahoeBoardId(const char *boardId, size_t len) {
 }
 
 bool isInstallerProcess(const char *name) {
-	if (!name || name[0] == '\0')
-		return false;
-
-	size_t nameLen = strlen(name);
-	for (const char *target : kInstallerTargets) {
-		if (strcmp(name, target) == 0)
-			return true;
-
-		size_t targetLen = strlen(target);
-		// BSD p_comm truncates process names at 16 characters.
-		if (nameLen == 16 && targetLen >= 17 && strncmp(name, target, 16) == 0)
-			return true;
-
-		if (strncmp(name, target, targetLen) == 0)
-			return true;
-	}
-	return false;
+	return isInstallerSysctlProcess(name);
 }
 
 } // namespace t2fixup
