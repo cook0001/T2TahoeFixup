@@ -3,10 +3,6 @@ name: Panic-Risk & Process-Spoof Check
 on:
   pull_request:
     branches: [main]
-    paths:
-      - "src/**"
-      - "scripts/check_panic_risks.py"
-      - ".github/workflows/panic-risk-check.yml"
   push:
     branches: [main]
     paths:
