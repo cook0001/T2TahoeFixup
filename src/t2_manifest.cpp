@@ -1304,6 +1304,130 @@ bool isReadOnlyManifestNameiOp(uint32_t cnNameiop, uint32_t niOp) {
 	}
 }
 
+namespace {
+
+// Caller guarantees path[i] == lit[0]; inline byte checks avoid out-of-line _memcmp calls under -fno-builtin.
+template <size_t N>
+inline bool matchesLiteralAt(const char *path, size_t i, size_t rem, const char (&lit)[N]) {
+	static_assert(N >= 3, "Expected literal of at least 2 characters");
+	constexpr size_t kLen = N - 1;
+	if (rem < kLen || path[i + 1] != lit[1])
+		return false;
+	for (size_t k = 2; k < kLen; ++k) {
+		if (path[i + k] != lit[k])
+			return false;
+	}
+	return true;
+}
+
+inline bool isManifestTokenBoundary(char c) {
+	return c == '\0' || c == '/' || c == '.' || c == '-' || c == '_';
+}
+
+} // namespace
+
+VfsNameiPathKind classifyVfsNameiPath(const char *path, size_t pathLen, bool checkWifiFirmware) {
+	if (!path || pathLen == 0)
+		return VfsNameiPathKind::None;
+
+	bool allowWifi = checkWifiFirmware && path[0] == '/' &&
+	                 !(pathLen >= 11 && matchesLiteralAt(path, 0, pathLen, "/usr/local/"));
+	bool sawBuildManifest = false;
+	bool sawManifestInc = false;
+	bool sawIm4m = false;
+
+	for (size_t i = 0; i < pathLen; ++i) {
+		size_t rem = pathLen - i;
+		switch (path[i]) {
+		case 'C':
+			if (allowWifi &&
+			    (matchesLiteralAt(path, i, rem, "C-4355__") ||
+			     matchesLiteralAt(path, i, rem, "C-4377__"))) {
+				return VfsNameiPathKind::WifiFirmware;
+			}
+			break;
+		case 'B':
+			if (!sawBuildManifest && matchesLiteralAt(path, i, rem, "BuildManifest.plist")) {
+				if (!allowWifi)
+					return VfsNameiPathKind::BuildManifest;
+				sawBuildManifest = true;
+			}
+			break;
+		case '.':
+			if (!sawIm4m && matchesLiteralAt(path, i, rem, ".im4m")) {
+				sawIm4m = true;
+				sawManifestInc = true;
+			}
+			break;
+		case 'r':
+			if (!sawManifestInc && matchesLiteralAt(path, i, rem, "root_hash"))
+				sawManifestInc = true;
+			break;
+		case 'R':
+			if (!sawManifestInc && matchesLiteralAt(path, i, rem, "RootHash"))
+				sawManifestInc = true;
+			break;
+		case 'm':
+			if (!sawManifestInc &&
+			    (matchesLiteralAt(path, i, rem, "mtree") ||
+			     matchesLiteralAt(path, i, rem, "manifest"))) {
+				sawManifestInc = true;
+			}
+			break;
+		case 'M':
+			if (!sawManifestInc && matchesLiteralAt(path, i, rem, "Manifest"))
+				sawManifestInc = true;
+			break;
+		default:
+			break;
+		}
+	}
+
+	if (sawBuildManifest)
+		return VfsNameiPathKind::BuildManifest;
+	if (!sawManifestInc)
+		return VfsNameiPathKind::None;
+
+	static constexpr const char *kExcluded[] = {
+		"USBCUpdater", "UpdateBundle", "AssetData", ".bom", "Config.plist", "Locked Files"
+	};
+	for (const char *ex : kExcluded) {
+		if (findExact(path, pathLen, ex, strlen(ex)) != nullptr)
+			return VfsNameiPathKind::None;
+	}
+
+	// Exclude raw trustcache payloads, but allow per-model trustcache .im4m manifests
+	// (e.g. BaseSystem.dmg.x86.trustcache.<model>.im4m).
+	if (!sawIm4m && findExact(path, pathLen, "trustcache", 10) != nullptr)
+		return VfsNameiPathKind::None;
+
+	return VfsNameiPathKind::ManifestCandidate;
+}
+
+bool hasManifestAliasToken(const char *path, size_t pathLen) {
+	if (!path || pathLen < 6)
+		return false;
+
+	for (size_t i = 0; i < pathLen; ++i) {
+		if (i > 0 && !isManifestTokenBoundary(path[i - 1]))
+			continue;
+
+		char c = toLowerAscii(path[i]);
+		size_t rem = pathLen - i;
+		if (c == 'm' && rem >= 20 &&
+		    toLowerAscii(path[i + 1]) == 'a' &&
+		    toLowerAscii(path[i + 2]) == 'c' &&
+		    path[i + 3] == '-') {
+			return true;
+		}
+		if (c == 'j' && rem >= 6 &&
+		    path[i + 1] >= '0' && path[i + 1] <= '9') {
+			return true;
+		}
+	}
+	return false;
+}
+
 bool isWifiFirmwareLoaderProcess(const char *procName) {
 	if (!procName || procName[0] == '\0')
 		return false;

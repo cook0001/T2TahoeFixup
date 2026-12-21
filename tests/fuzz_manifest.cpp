@@ -110,6 +110,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 	(void)t2fixup::isBuildManifestPatchProcess(cstr);
 	(void)t2fixup::isWifiFirmwareLoaderProcess(cstr);
 	(void)t2fixup::isWifiFirmwareRedirectCandidate(cstr);
+	(void)t2fixup::classifyVfsNameiPath(cstr, size, false);
+	(void)t2fixup::classifyVfsNameiPath(cstr, size, true);
+	(void)t2fixup::hasManifestAliasToken(cstr, size);
 	char wifiBuf[256] {};
 	(void)t2fixup::shouldRedirectWifiFirmwarePath(cstr, wifiBuf, cap);
 

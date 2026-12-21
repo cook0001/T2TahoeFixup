@@ -252,6 +252,9 @@ int sysctlVmmPresent(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysct
 
 int respondInstallerSysctlString(struct sysctl_oid *oidp, void *arg1, int arg2,
                                  struct sysctl_req *req, t_sysctlHandler fallback) {
+	if (!oidp || (oidp != hwModelOid && oidp != hwTargetOid) || state.isDormant)
+		return fallback ? fallback(oidp, arg1, arg2, req) : (req && req->newptr != 0 ? EPERM : EINVAL);
+
 	if (req && req->newptr != 0)
 		return fallback ? fallback(oidp, arg1, arg2, req) : EPERM;
 
@@ -261,12 +264,11 @@ int respondInstallerSysctlString(struct sysctl_oid *oidp, void *arg1, int arg2,
 		if (oidp == hwModelOid) {
 			reply = state.activeModel;
 			SYSLOG_COND(state.isDebug, "t2fixup", "hw.model (%s) -> returning %s", procName, reply);
-		} else if (oidp == hwTargetOid) {
+		} else {
 			reply = state.activeBridgeModel;
 			SYSLOG_COND(state.isDebug, "t2fixup", "hw.target (%s) -> returning %s", procName, reply);
 		}
-		if (reply)
-			return SYSCTL_OUT(req, reply, strlen(reply) + 1);
+		return SYSCTL_OUT(req, reply, strlen(reply) + 1);
 	}
 
 	return fallback ? fallback(oidp, arg1, arg2, req) : EINVAL;

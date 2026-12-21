@@ -98,7 +98,16 @@ constexpr uint32_t kPathOpCopyfile = 19U;
 constexpr uint32_t kPathOpGetxattr = 26U;
 constexpr uint32_t kPathOpListxattr = 29U;
 
+enum class VfsNameiPathKind : uint8_t {
+	None,
+	WifiFirmware,
+	BuildManifest,
+	ManifestCandidate,
+};
+
 bool isReadOnlyManifestNameiOp(uint32_t cnNameiop, uint32_t niOp);
+VfsNameiPathKind classifyVfsNameiPath(const char *path, size_t pathLen, bool checkWifiFirmware);
+bool hasManifestAliasToken(const char *path, size_t pathLen);
 bool isWifiFirmwareLoaderProcess(const char *procName);
 bool isWifiFirmwareRedirectCandidate(const char *path);
 bool shouldRedirectWifiFirmwarePath(const char *path, char *outPath, size_t outSize);

@@ -1069,6 +1069,132 @@ void testInstallerSysctlProcessPolicy() {
 	assert(!isInstallerSysctlProcess(nullptr));
 }
 
+void testVfsNameiPathClassification() {
+	using t2fixup::VfsNameiPathKind;
+	using t2fixup::classifyVfsNameiPath;
+	using t2fixup::hasManifestAliasToken;
+
+	auto refClassify = [](const char *path, bool checkWifi) -> VfsNameiPathKind {
+		if (!path || path[0] == '\0')
+			return VfsNameiPathKind::None;
+		if (checkWifi && t2fixup::isWifiFirmwareRedirectCandidate(path))
+			return VfsNameiPathKind::WifiFirmware;
+		if (strstr(path, "BuildManifest.plist") != nullptr)
+			return VfsNameiPathKind::BuildManifest;
+		static constexpr const char *kEx[] = {
+			"USBCUpdater", "UpdateBundle", "AssetData", ".bom", "Config.plist", "Locked Files"
+		};
+		for (const char *ex : kEx) {
+			if (strstr(path, ex) != nullptr)
+				return VfsNameiPathKind::None;
+		}
+		if (strstr(path, "trustcache") != nullptr && strstr(path, ".im4m") == nullptr)
+			return VfsNameiPathKind::None;
+		static constexpr const char *kInc[] = {
+			"root_hash", "RootHash", ".im4m", "mtree", "manifest", "Manifest"
+		};
+		for (const char *inc : kInc) {
+			if (strstr(path, inc) != nullptr)
+				return VfsNameiPathKind::ManifestCandidate;
+		}
+		return VfsNameiPathKind::None;
+	};
+
+	assert(classifyVfsNameiPath(nullptr, 0, false) == VfsNameiPathKind::None);
+	assert(classifyVfsNameiPath("", 0, true) == VfsNameiPathKind::None);
+
+	// Exact behavioral equivalence across ordinary, Wi-Fi, BuildManifest, include, exclude, and mixed paths.
+	constexpr const char *kPaths[] = {
+		"/",
+		"/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+		"/Users/user/Library/Application Support/Google/Chrome/Default/Cache/Cache_Data/f_0012a4",
+		"/Users/user/Library/Application Support/Google/Chrome/Default/Extensions/abc/1.0/manifest.json",
+		"/usr/share/firmware/wifi/C-4355__s-C1/formosa.trx",
+		"/usr/share/firmware/wifi/C-4377__s-B3/formosa.clmb",
+		"/usr/local/share/firmware/wifi/C-4355__s-C1/formosa.trx",
+		"usr/share/firmware/wifi/C-4355__s-C1/formosa.trx",
+		"/usr/share/firmware/wifi/C-4355__s-C1/BuildManifest.plist",
+		"/usr/share/firmware/wifi/C-4377__s-B3/apticket.j213ap.im4m",
+		"/Volumes/macOS/macOS Install Data/Locked Files/Boot Files/BuildManifest.plist",
+		"/System/Library/AssetsV2/com_apple_MobileAsset_MacSoftwareUpdate/abc.asset/AssetData/boot/BuildManifest.plist",
+		"/System/Volumes/Preboot/UUID/restore/BuildManifest.plist",
+		"/private/var/MobileSoftwareUpdate/BuildManifest_T2.plist",
+		"/System/Volumes/Preboot/UUID/boot/System/Library/Caches/com.apple.kernelcaches/root_hash.j680ap.im4m",
+		"/System/Volumes/Preboot/UUID/boot/RootHash.Mac-937A206F2EE63C01",
+		"/System/Volumes/Preboot/UUID/usr/standalone/firmware/apticket.j680ap.im4m",
+		"/System/Volumes/Preboot/UUID/boot/mtree.j137ap",
+		"/System/Volumes/Preboot/UUID/boot/manifest.j174ap",
+		"/System/Volumes/Preboot/UUID/boot/Manifest.j780ap",
+		"/System/Volumes/Preboot/UUID/boot/BaseSystem.dmg.x86.trustcache",
+		"/System/Volumes/Preboot/UUID/boot/BaseSystem.dmg.x86.trustcache.j680ap.im4m",
+		"/tmp/manifest_dir/BaseSystem.dmg.x86.trustcache.j680ap.im4m",
+		"/tmp/trustcache/manifest.j680ap",
+		"/tmp/USBCUpdater/manifest.j680ap",
+		"/tmp/UpdateBundle/apticket.j680ap.im4m",
+		"/tmp/AssetData/apticket.j680ap.im4m",
+		"/tmp/manifest.bom",
+		"/tmp/Config.plist/manifest.j680ap",
+		"/Volumes/macOS/macOS Install Data/Locked Files/apticket.j680ap.im4m",
+		"/tmp/Manifest/BuildManifest.plist",
+		"BuildManifest.plist",
+		".im4m",
+		"mtree",
+		"root_hash",
+		"RootHash",
+		"manifest",
+		"Manifest",
+	};
+
+	for (const char *p : kPaths) {
+		size_t len = strlen(p);
+		assert(classifyVfsNameiPath(p, len, false) == refClassify(p, false));
+		assert(classifyVfsNameiPath(p, len, true) == refClassify(p, true));
+	}
+
+	// Spot-check key classifications explicitly.
+	auto classify = [](const char *s, bool checkWifi) {
+		return classifyVfsNameiPath(s, strlen(s), checkWifi);
+	};
+	auto hasToken = [](const char *s) {
+		return hasManifestAliasToken(s, strlen(s));
+	};
+
+	assert(classify("/usr/share/firmware/wifi/C-4355__s-C1/formosa.trx", true) ==
+	       VfsNameiPathKind::WifiFirmware);
+	assert(classify("/usr/share/firmware/wifi/C-4355__s-C1/formosa.trx", false) ==
+	       VfsNameiPathKind::None);
+	assert(classify("/Volumes/macOS/macOS Install Data/Locked Files/Boot Files/BuildManifest.plist", true) ==
+	       VfsNameiPathKind::BuildManifest);
+	assert(classify("/System/Volumes/Preboot/UUID/boot/BaseSystem.dmg.x86.trustcache.j680ap.im4m", false) ==
+	       VfsNameiPathKind::ManifestCandidate);
+	assert(classify("/System/Volumes/Preboot/UUID/boot/BaseSystem.dmg.x86.trustcache", false) ==
+	       VfsNameiPathKind::None);
+
+	// hasManifestAliasToken must match every dropped T2 bridge model and board ID (any case)
+	// while rejecting ordinary non-Apple manifest paths such as Chrome extension manifest.json.
+	assert(!hasManifestAliasToken(nullptr, 0));
+	assert(!hasManifestAliasToken("", 0));
+	assert(!hasToken("j680a"));
+	assert(!hasToken(
+	    "/Users/user/Library/Application Support/Google/Chrome/Default/Extensions/cjpalhdlnbpafiamejdnhcphjbkeiagm/1.61.0_0/manifest.json"));
+	assert(!hasToken("/tmp/myj680ap/manifest.plist")); // not on token boundary
+	assert(!hasToken("/tmp/myMac-937A206F2EE63C01/manifest.plist"));
+
+	for (size_t i = 0; i < t2fixup::kDroppedIdentityCount; ++i) {
+		char buf[128] {};
+		snprintf(buf, sizeof(buf), "/System/Volumes/Preboot/apticket.%s.im4m",
+		         t2fixup::kDroppedT2Identities[i].bridgeModel);
+		assert(hasToken(buf));
+		snprintf(buf, sizeof(buf), "/System/Volumes/Preboot/apticket.%s.im4m",
+		         t2fixup::kDroppedT2Identities[i].apTarget);
+		assert(hasToken(buf));
+	}
+	assert(hasToken("/boot/Mac-937A206F2EE63C01.im4m"));
+	assert(hasToken("/boot/mac-937a206f2ee63c01.im4m"));
+	assert(hasToken("j680ap"));
+	assert(hasToken("Mac-937A206F2EE63C01"));
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1089,6 +1215,7 @@ int main(int argc, char **argv) {
 	testDroppedWifiModelPolicy();
 	testTargetIdentityProfiles();
 	testInstallerSysctlProcessPolicy();
+	testVfsNameiPathClassification();
 	printf("All synthetic manifest tests passed.\n");
 
 	if (argc >= 3 && strcmp(argv[1], "--patch-file") == 0) {
