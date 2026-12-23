@@ -153,4 +153,4 @@ See [TESTING.md](TESTING.md) for the RC prerelease testing protocol, the read-on
 
 ## Support
 
-Optional support is welcome via [GitHub Sponsors](https://github.com/sponsors/cook0001) or [Ko-fi](https://ko-fi.com/patchcraft).
+Support T2 macOS bring-up work on [GitHub Sponsors](https://github.com/sponsors/cook0001) or [Ko-fi](https://ko-fi.com/patchcraft).
