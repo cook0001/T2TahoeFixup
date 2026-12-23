@@ -277,10 +277,43 @@ T2_VER="$(print -r -- "$KEXT_LIST" | awk '!found && /org\.t2tahoefixup\.T2TahoeF
 [[ -z "$LILU_VER" ]] && LILU_VER="not_loaded"
 [[ -z "$T2_VER" ]] && T2_VER="not_loaded"
 
+# Strip `log show --style compact` banner/header lines so zero matches yield empty output.
+filter_log_show_output() {
+  local raw="$1"
+  [[ -z "$raw" ]] && return 0
+  print -r -- "$raw" | grep -Ev '^(Filtering the log data using |Skipping info and debug messages|Timestamp[[:space:]]+Ty[[:space:]]+Process|$)' || true
+}
+
+format_epoch_local() {
+  local sec="$1"
+  if zmodload zsh/datetime 2>/dev/null; then
+    strftime "%Y-%m-%d %H:%M:%S" "$sec"
+    return 0
+  fi
+  date -r "$sec" "+%Y-%m-%d %H:%M:%S" 2>/dev/null || date -d "@$sec" "+%Y-%m-%d %H:%M:%S" 2>/dev/null || true
+}
+
 # Kext syslog entries from recent boot. Use `command log` so zsh does not invoke its `log` builtin.
 T2_LOGS=""
 if command -v log >/dev/null 2>&1; then
-  T2_LOGS="$(command log show --last 2h --style compact --predicate 'eventMessage CONTAINS "t2fixup"' 2>/dev/null || true)"
+  T2_LOGS="$(filter_log_show_output "$(command log show --last 2h --style compact --predicate 'eventMessage CONTAINS "t2fixup"' 2>/dev/null || true)")"
+  if [[ -z "$T2_LOGS" ]] || ! print -r -- "$T2_LOGS" | grep -iqE "Kernel initialization complete|staying dormant|skipping all hooks"; then
+    BOOT_SEC="$(sysctl -n kern.boottime 2>/dev/null | awk -F'sec = |,' '{gsub(/[^0-9]/, "", $2); print $2}' || true)"
+    if [[ "$BOOT_SEC" =~ ^[0-9]+$ && "$BOOT_SEC" -gt 10 ]]; then
+      BOOT_START="$(format_epoch_local $((BOOT_SEC - 5)))"
+      BOOT_END="$(format_epoch_local $((BOOT_SEC + 180)))"
+      if [[ -n "$BOOT_START" && -n "$BOOT_END" ]]; then
+        BOOT_LOGS="$(filter_log_show_output "$(command log show --start "$BOOT_START" --end "$BOOT_END" --style compact --predicate 'processID == 0 AND eventMessage CONTAINS "t2fixup"' 2>/dev/null || true)")"
+        if [[ -n "$BOOT_LOGS" ]]; then
+          if [[ -n "$T2_LOGS" ]]; then
+            T2_LOGS="${BOOT_LOGS}"$'\n'"${T2_LOGS}"
+          else
+            T2_LOGS="$BOOT_LOGS"
+          fi
+        fi
+      fi
+    fi
+  fi
 fi
 
 # IOService presence probes for chassis drivers and hardware SEP.
@@ -292,12 +325,18 @@ has_ioservice_class() {
 }
 
 HAS_X86PP=0; has_ioservice_class "X86PlatformPlugin" && HAS_X86PP=1
-HAS_AGPM=0; has_ioservice_class "AppleGraphicsPowerManagement" && HAS_AGPM=1
+HAS_AGPM=0
+if has_ioservice_class "AGPMController" || has_ioservice_class "AGPM"; then
+  HAS_AGPM=1
+fi
 HAS_TOPCASE=0
 if has_ioservice_class "AppleTopCaseDriverV2" || has_ioservice_class "AppleTopCaseHIDEventDriver" || has_ioservice_class "AppleHIDKeyboardEventDriverV2"; then
   HAS_TOPCASE=1
 fi
-HAS_MUX=0; has_ioservice_class "AppleMuxControl2" && HAS_MUX=1
+HAS_MUX=0
+if has_ioservice_class "AppleMuxControl" || has_ioservice_class "AppleMuxControl2"; then
+  HAS_MUX=1
+fi
 HAS_ACM=0; has_ioservice_class "AppleCredentialManager" && HAS_ACM=1
 HAS_SEP=0
 if has_ioservice_class "AppleSEPManager" || has_ioservice_class "AppleSSE" || has_ioservice_class "AppleKeyStore"; then
@@ -355,10 +394,10 @@ fi
 # 4. Mode & hook health
 HOOK_FAILS="$(print -r -- "$T2_LOGS" | grep -E "Failed to hook|Failed to route|staying dormant to prevent" || true)"
 INIT_OK="$(print -r -- "$T2_LOGS" | grep -E "Kernel initialization complete" || true)"
-DORMANT_LOG="$(print -r -- "$T2_LOGS" | grep -E "staying dormant|skipping all hooks" || true)"
+DORMANT_LOG="$(print -r -- "$T2_LOGS" | grep -iE "staying dormant|skipping all hooks" || true)"
 
 if [[ -z "$T2_LOGS" ]]; then
-  record_check "mode_expected" "WARN" "No t2fixup log entries in last 2h (log buffer rolled or Recovery)"
+  record_check "mode_expected" "WARN" "No t2fixup log entries found for current boot (Release Lilu IOLog or rolled log buffer)"
 elif [[ -n "$HOOK_FAILS" ]]; then
   record_check "mode_expected" "FAIL" "Hook error in logs: ${HOOK_FAILS%%$'\n'*}"
 elif [[ "$HOST_CLASS" == "native_t2" && "$HAS_T2_FORCE" -eq 0 ]]; then
@@ -389,7 +428,7 @@ if [[ "$HOST_CLASS" == "dropped_t2" ]]; then
       local_missing+=("TopCase")
     fi
     if is_dual_gpu_dropped_model "$DETECTED_MODEL" && [[ "$HAS_MUX" -eq 0 ]]; then
-      local_missing+=("AppleMuxControl2")
+      local_missing+=("AppleMuxControl")
     fi
     if [[ ${#local_missing[@]} -eq 0 ]]; then
       record_check "native_board_id" "PASS" "Native board-id ${BOARD_ID} preserved; chassis drivers attached"
