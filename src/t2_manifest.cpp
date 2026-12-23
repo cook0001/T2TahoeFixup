@@ -881,12 +881,13 @@ constexpr DroppedT2TargetMapping kDroppedT2TargetMappings[kDroppedIdentityCount]
 	{ "j174ap",  0x0E, "Mac-7BA5B2DFE22DDD8C", kProfileIMac20_1       }, // Macmini8,1     -> iMac20,1
 };
 
-// Processes allowed to observe spoofed kern.hv_vmm_present, hw.model, and hw.target
-// sysctl values during macOS installation, OTA updates, Bootability, and Cryptex
-// operations. Explicitly excludes bridgeOS/EFI firmware updaters and T2 comms
-// daemons (bridgeOSUpdate, bridgeosupdated, bosUpdateProxy, FirmwareUpdateLauncher,
-// efiupdater, remoted, eoshostd, multiversed, xartstorageremoted), Safari/WebKit,
-// kernel_task, launchd, diagnostics, and unrelated com.apple.Mobile* daemons.
+// Processes allowed to observe spoofed kern.hv_vmm_present, hw.model, hw.product,
+// and hw.target sysctl values during macOS installation, OTA updates, Bootability,
+// and Cryptex operations. Explicitly excludes bridgeOS/EFI firmware updaters and
+// T2 comms daemons (bridgeOSUpdate, bridgeosupdated, bosUpdateProxy,
+// FirmwareUpdateLauncher, efiupdater, remoted, eoshostd, multiversed,
+// xartstorageremoted), Safari/WebKit, kernel_task, launchd, diagnostics, and
+// unrelated com.apple.Mobile* daemons.
 constexpr const char *kInstallerSysctlTargets[] = {
 	"com.apple.MobileSoftwareUpdate.",
 	"com.apple.MobileSoftwareUpdate.CleanupPreparePathService",
@@ -924,6 +925,15 @@ constexpr const char *kInstallerSysctlTargets[] = {
 	"ramrod",
 	"cryptexd",
 	"cryptexctl",
+};
+
+// Seeding.framework beta-enrollment daemons that query bpapi.apple.com using
+// hw.product (X-Product-Type via MobileGestalt/AppleSystemInfo) and hw.model
+// (X-MMe-Client-Info via AuthKit). Scoped strictly to hw.model and hw.product
+// without exposing kern.hv_vmm_present, hw.target, ApBoardID, or BuildManifest.
+constexpr const char *kBetaEnrollmentSysctlTargets[] = {
+	"betaenrollmentagent",
+	"betaenrollmentd",
 };
 
 // Processes that evaluate Cryptex1/Splat global tickets or MSU BuildManifest
@@ -1259,6 +1269,12 @@ bool isDroppedWifiBoardId(const char *boardId, size_t len) {
 bool isInstallerSysctlProcess(const char *procName) {
 	return matchesProcessTargetList(procName, kInstallerSysctlTargets,
 	                                sizeof(kInstallerSysctlTargets) / sizeof(kInstallerSysctlTargets[0]));
+}
+
+bool isHwModelSysctlProcess(const char *procName) {
+	return isInstallerSysctlProcess(procName) ||
+	       matchesProcessTargetList(procName, kBetaEnrollmentSysctlTargets,
+	                                sizeof(kBetaEnrollmentSysctlTargets) / sizeof(kBetaEnrollmentSysctlTargets[0]));
 }
 
 bool isHwTargetSysctlCaller(int pid, const char *procName) {

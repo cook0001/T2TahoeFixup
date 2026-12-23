@@ -42,11 +42,12 @@ constexpr int32_t kPolicyGateAllowed = 1;
 constexpr int32_t kPolicyGateBlocked = 2;
 
 sysctl_oid *hwModelOid = nullptr;
+sysctl_oid *hwProductOid = nullptr;
 sysctl_oid *hwTargetOid = nullptr;
 
 t_sysctlHandler orgVmmPresentHandler = nullptr;
-t_sysctlHandler orgHwGenericHandler = nullptr;
 t_sysctlHandler orgHwModelHandler = nullptr;
+t_sysctlHandler orgHwProductHandler = nullptr;
 t_sysctlHandler orgHwTargetHandler = nullptr;
 t_copyPropertyWithGUIDAndName orgCopyPropertyWithGUIDAndName = nullptr;
 t_efiNvramCopyProperty orgEfiNvramCopyProperty = nullptr;
@@ -252,7 +253,7 @@ int sysctlVmmPresent(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysct
 
 int respondInstallerSysctlString(struct sysctl_oid *oidp, void *arg1, int arg2,
                                  struct sysctl_req *req, t_sysctlHandler fallback) {
-	if (!oidp || (oidp != hwModelOid && oidp != hwTargetOid) || state.isDormant)
+	if (!oidp || (oidp != hwModelOid && oidp != hwProductOid && oidp != hwTargetOid) || state.isDormant)
 		return fallback ? fallback(oidp, arg1, arg2, req) : (req && req->newptr != 0 ? EPERM : EINVAL);
 
 	if (req && req->newptr != 0)
@@ -265,10 +266,11 @@ int respondInstallerSysctlString(struct sysctl_oid *oidp, void *arg1, int arg2,
 	char procName[64] {};
 	getCallerProcessName(req, procName, sizeof(procName));
 
-	if (oidp == hwModelOid) {
-		if (isInstallerProcess(procName)) {
+	if (oidp == hwModelOid || oidp == hwProductOid) {
+		if (isHwModelSysctlProcess(procName)) {
 			const char *reply = state.activeModel;
-			SYSLOG_COND(state.isDebug, "t2fixup", "hw.model (%s) -> returning %s", procName, reply);
+			SYSLOG_COND(state.isDebug, "t2fixup", "%s (%s) -> returning %s",
+			            oidp == hwProductOid ? "hw.product" : "hw.model", procName, reply);
 			return SYSCTL_OUT(req, reply, strlen(reply) + 1);
 		}
 	} else if (isHwTargetSysctlCaller(pid, procName)) {
@@ -281,12 +283,12 @@ int respondInstallerSysctlString(struct sysctl_oid *oidp, void *arg1, int arg2,
 	return fallback ? fallback(oidp, arg1, arg2, req) : EINVAL;
 }
 
-int sysctlHwGeneric(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req) {
-	return respondInstallerSysctlString(oidp, arg1, arg2, req, orgHwGenericHandler);
-}
-
 int sysctlHwModel(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req) {
 	return respondInstallerSysctlString(oidp, arg1, arg2, req, orgHwModelHandler);
+}
+
+int sysctlHwProduct(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req) {
+	return respondInstallerSysctlString(oidp, arg1, arg2, req, orgHwProductHandler);
 }
 
 int sysctlHwTarget(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req) {
@@ -814,36 +816,58 @@ bool installSysctlHooks(KernelPatcher &patcher) {
 	SYSLOG("t2fixup", "Hooked kern.hv_vmm_present successfully");
 
 	hwModelOid = findSysctlOid(patcher, "hw", "model");
+	hwProductOid = findSysctlOid(patcher, "hw", "product");
 	hwTargetOid = findSysctlOid(patcher, "hw", "target");
 
-	if (!hwModelOid || !hwModelOid->oid_handler) {
-		SYSLOG("t2fixup", "hw.model OID unavailable; skipping model spoof");
-		return true;
-	}
-
-	t_sysctlHandler modelHandler = hwModelOid->oid_handler;
+	t_sysctlHandler modelHandler = hwModelOid ? hwModelOid->oid_handler : nullptr;
+	t_sysctlHandler productHandler = hwProductOid ? hwProductOid->oid_handler : nullptr;
 	t_sysctlHandler targetHandler = hwTargetOid ? hwTargetOid->oid_handler : nullptr;
 
-	if (modelHandler == targetHandler) {
-		orgHwGenericHandler = routeSysctlHandler(patcher, modelHandler, sysctlHwGeneric);
-		if (!orgHwGenericHandler) {
-			SYSLOG("t2fixup", "Failed to hook shared sysctl handler for hw.model/hw.target");
-			return true;
-		}
-		SYSLOG("t2fixup", "Hooked shared sysctl handler for hw.model and hw.target");
+	if (!modelHandler && !productHandler && !targetHandler) {
+		SYSLOG("t2fixup", "hw.model/hw.product/hw.target OIDs unavailable; skipping model spoof");
 		return true;
 	}
 
-	orgHwModelHandler = routeSysctlHandler(patcher, modelHandler, sysctlHwModel);
-	if (!orgHwModelHandler)
-		SYSLOG("t2fixup", "Failed to hook hw.model sysctl handler");
-	if (targetHandler) {
-		orgHwTargetHandler = routeSysctlHandler(patcher, targetHandler, sysctlHwTarget);
-		if (!orgHwTargetHandler)
-			SYSLOG("t2fixup", "Failed to hook hw.target sysctl handler");
+	// Route each distinct kernel handler at most once; on XNU, hw.model, hw.product,
+	// and hw.target all share sysctl_hw_generic.
+	bool modelActive = false;
+	if (modelHandler) {
+		orgHwModelHandler = routeSysctlHandler(patcher, modelHandler, sysctlHwModel);
+		modelActive = (orgHwModelHandler != nullptr);
+		if (!modelActive)
+			SYSLOG("t2fixup", "Failed to hook hw.model sysctl handler");
 	}
 
-	SYSLOG("t2fixup", "Hooked sysctl hw.model (target=%s)", targetHandler ? "active" : "absent");
+	bool productActive = false;
+	if (productHandler) {
+		if (productHandler == modelHandler) {
+			productActive = modelActive;
+		} else {
+			orgHwProductHandler = routeSysctlHandler(patcher, productHandler, sysctlHwProduct);
+			productActive = (orgHwProductHandler != nullptr);
+			if (!productActive)
+				SYSLOG("t2fixup", "Failed to hook hw.product sysctl handler");
+		}
+	}
+
+	bool targetActive = false;
+	if (targetHandler) {
+		if (targetHandler == modelHandler) {
+			targetActive = modelActive;
+		} else if (targetHandler == productHandler) {
+			targetActive = productActive;
+		} else {
+			orgHwTargetHandler = routeSysctlHandler(patcher, targetHandler, sysctlHwTarget);
+			targetActive = (orgHwTargetHandler != nullptr);
+			if (!targetActive)
+				SYSLOG("t2fixup", "Failed to hook hw.target sysctl handler");
+		}
+	}
+
+	SYSLOG("t2fixup", "Hooked sysctl handlers (hw.model=%s, hw.product=%s, hw.target=%s)",
+	       modelActive ? "active" : "inactive",
+	       productActive ? "active" : "inactive",
+	       targetActive ? "active" : "inactive");
 	return true;
 }
 

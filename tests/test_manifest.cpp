@@ -986,6 +986,9 @@ void testTargetIdentityProfiles() {
 }
 
 void testInstallerSysctlProcessPolicy() {
+	using t2fixup::isApBoardIdSpoofProcess;
+	using t2fixup::isBuildManifestPatchProcess;
+	using t2fixup::isHwModelSysctlProcess;
 	using t2fixup::isHwTargetSysctlCaller;
 	using t2fixup::isInstallerSysctlProcess;
 
@@ -1087,6 +1090,38 @@ void testInstallerSysctlProcessPolicy() {
 	assert(!isHwTargetSysctlCaller(102, "eoshostd"));
 	assert(!isHwTargetSysctlCaller(103, ""));
 	assert(!isHwTargetSysctlCaller(104, nullptr));
+
+	// hw.model and hw.product include installer/OTA targets plus Seeding's
+	// beta-enrollment daemons, without exposing kern.hv_vmm_present, hw.target,
+	// ApBoardID, or BuildManifest hooks to those daemons.
+	assert(isHwModelSysctlProcess("softwareupdated"));
+	assert(isHwModelSysctlProcess("mobileassetd"));
+	assert(isHwModelSysctlProcess("com.apple.MobileSoftwareUpdate.UpdateBrainService"));
+	assert(isHwModelSysctlProcess("betaenrollmentagent"));
+	assert(isHwModelSysctlProcess("betaenrollmentag")); // 16-char p_comm
+	assert(isHwModelSysctlProcess("betaenrollmentd"));
+
+	assert(!isInstallerSysctlProcess("betaenrollmentagent"));
+	assert(!isInstallerSysctlProcess("betaenrollmentag"));
+	assert(!isInstallerSysctlProcess("betaenrollmentd"));
+	assert(!isHwTargetSysctlCaller(500, "betaenrollmentagent"));
+	assert(!isHwTargetSysctlCaller(501, "betaenrollmentd"));
+	assert(!isApBoardIdSpoofProcess("betaenrollmentagent"));
+	assert(!isApBoardIdSpoofProcess("betaenrollmentd"));
+	assert(!isBuildManifestPatchProcess("betaenrollmentagent"));
+	assert(!isBuildManifestPatchProcess("betaenrollmentd"));
+
+	assert(!isHwModelSysctlProcess("betaenrollment"));
+	assert(!isHwModelSysctlProcess("betaenrollmentagent2"));
+	assert(!isHwModelSysctlProcess("betaenrollmentd2"));
+	assert(!isHwModelSysctlProcess("SoftwareUpdateSettingsExtension"));
+	assert(!isHwModelSysctlProcess("bridgeosupdated"));
+	assert(!isHwModelSysctlProcess("Safari"));
+	assert(!isHwModelSysctlProcess("launchd"));
+	assert(!isHwModelSysctlProcess("kernel_task"));
+	assert(!isHwModelSysctlProcess("sysctl"));
+	assert(!isHwModelSysctlProcess(""));
+	assert(!isHwModelSysctlProcess(nullptr));
 }
 
 void testVfsNameiPathClassification() {
