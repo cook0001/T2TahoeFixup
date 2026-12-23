@@ -42,6 +42,7 @@ def build_mock_t2_env(
     hv_vmm: str = "0",
     t2_loaded: bool = True,
     t2_ver: str = "1.1.8",
+    t2_status: str = "",
     t2_logs: str = "2026-12-11 kernel: t2fixup: Kernel initialization complete",
     boot_t2_logs: str | None = None,
     boottime: str = "",
@@ -79,6 +80,7 @@ def build_mock_t2_env(
         f'  "{cls}") echo "+-o {cls} <class {cls}, registered, matched, active>" ;;'
         for cls in sorted(ioservices)
     )
+    iores_status_line = f'      "org.t2tahoefixup.status" = "{t2_status}"\n' if t2_status else ""
     write_mock_bin(
         bin_dir,
         "ioreg",
@@ -88,6 +90,15 @@ def build_mock_t2_env(
   | "board-id" = <"{board_id}">
   | "bridge-model" = <"{bridge_model}">
   | "BridgeOSHardwareModel" = <"{bridge_model}">
+EOF
+  exit 0
+fi
+if [ "$1" = "-n" ] && [ "$2" = "IOResources" ]; then
+  cat <<'EOF'
++-o IOResources  <class IOResources, registered, matched, active>
+    {{
+{iores_status_line}      "IOBSD" = "IOService"
+    }}
 EOF
   exit 0
 fi
@@ -369,6 +380,80 @@ class TestBaselineCommand(unittest.TestCase):
             parsed = json.loads(proc.stdout)
             self.assertEqual(parsed["checks"]["mode_expected"]["status"], "PASS")
             self.assertEqual(parsed["verdict"], "PASS")
+
+    @unittest.skipUnless(shutil.which("zsh"), "zsh required to run baseline command")
+    def test_ioresources_status_passes_without_unified_logs_and_catches_failures(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            env = build_mock_t2_env(
+                Path(td),
+                hw_model="Macmini8,1",
+                board_id="Mac-7BA5B2DFE22DDD8C",
+                bridge_model="j174ap",
+                ap_board_nvram="%0e%00%00%00",
+                sb_hw_model="j174ap%00",
+                boot_args="keepsyms=1",
+                t2_ver="1.2.1",
+                t2_status="active",
+                t2_logs="Timestamp               Ty Process[PID:TID]",
+                ioservices={
+                    "X86PlatformPlugin",
+                    "AGPMController",
+                    "AppleCredentialManager",
+                    "AppleSEPManager",
+                },
+            )
+            proc = subprocess.run(
+                ["zsh", str(BASELINE_SCRIPT), "--tag", "v1.2.1-rc.4", "--json-only"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            parsed = json.loads(proc.stdout)
+            self.assertEqual(parsed["checks"]["mode_expected"]["status"], "PASS")
+            self.assertIn("IOResources: active", parsed["checks"]["mode_expected"]["detail"])
+            self.assertEqual(parsed["verdict"], "PASS")
+
+        with tempfile.TemporaryDirectory() as td:
+            env = build_mock_t2_env(
+                Path(td),
+                hw_model="MacBookPro16,2",
+                board_id="Mac-5F9802EFE386AA28",
+                bridge_model="j214kap",
+                ap_board_nvram=">%00%00%00",
+                sb_hw_model="j214kap%00",
+                t2_ver="1.2.1",
+                t2_status="dormant:native",
+                t2_logs="Timestamp               Ty Process[PID:TID]",
+            )
+            proc = subprocess.run(
+                ["zsh", str(BASELINE_SCRIPT), "--tag", "v1.2.1-rc.4", "--json-only"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            parsed = json.loads(proc.stdout)
+            self.assertEqual(parsed["checks"]["mode_expected"]["status"], "PASS")
+            self.assertEqual(parsed["verdict"], "PASS")
+
+        with tempfile.TemporaryDirectory() as td:
+            env = build_mock_t2_env(
+                Path(td),
+                t2_ver="1.2.1",
+                t2_status="failed:sysctl",
+                t2_logs="Timestamp               Ty Process[PID:TID]",
+            )
+            proc = subprocess.run(
+                ["zsh", str(BASELINE_SCRIPT), "--tag", "v1.2.1-rc.4", "--json-only"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            parsed = json.loads(proc.stdout)
+            self.assertEqual(parsed["checks"]["mode_expected"]["status"], "FAIL")
+            self.assertEqual(parsed["verdict"], "FAIL")
 
 
 class TestCycleSyncAndGate(unittest.TestCase):

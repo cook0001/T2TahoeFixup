@@ -293,11 +293,15 @@ format_epoch_local() {
   date -r "$sec" "+%Y-%m-%d %H:%M:%S" 2>/dev/null || date -d "@$sec" "+%Y-%m-%d %H:%M:%S" 2>/dev/null || true
 }
 
+# Read-only runtime status published by T2TahoeFixup on IOResources (in-memory only).
+IORESOURCES_DUMP="$(ioreg -n IOResources -r -d 1 2>/dev/null || true)"
+T2_STATUS="$(extract_ioreg_prop "$IORESOURCES_DUMP" "org.t2tahoefixup.status")"
+
 # Kext syslog entries from recent boot. Use `command log` so zsh does not invoke its `log` builtin.
 T2_LOGS=""
 if command -v log >/dev/null 2>&1; then
   T2_LOGS="$(filter_log_show_output "$(command log show --last 2h --style compact --predicate 'eventMessage CONTAINS "t2fixup"' 2>/dev/null || true)")"
-  if [[ -z "$T2_LOGS" ]] || ! print -r -- "$T2_LOGS" | grep -iqE "Kernel initialization complete|staying dormant|skipping all hooks"; then
+  if [[ -z "$T2_STATUS" ]] && { [[ -z "$T2_LOGS" ]] || ! print -r -- "$T2_LOGS" | grep -iqE "Kernel initialization complete|staying dormant|skipping all hooks"; }; then
     BOOT_SEC="$(sysctl -n kern.boottime 2>/dev/null | awk -F'sec = |,' '{gsub(/[^0-9]/, "", $2); print $2}' || true)"
     if [[ "$BOOT_SEC" =~ ^[0-9]+$ && "$BOOT_SEC" -gt 10 ]]; then
       BOOT_START="$(format_epoch_local $((BOOT_SEC - 5)))"
@@ -396,10 +400,28 @@ HOOK_FAILS="$(print -r -- "$T2_LOGS" | grep -E "Failed to hook|Failed to route|s
 INIT_OK="$(print -r -- "$T2_LOGS" | grep -E "Kernel initialization complete" || true)"
 DORMANT_LOG="$(print -r -- "$T2_LOGS" | grep -iE "staying dormant|skipping all hooks" || true)"
 
-if [[ -z "$T2_LOGS" ]]; then
-  record_check "mode_expected" "WARN" "No t2fixup log entries found for current boot (Release Lilu IOLog or rolled log buffer)"
-elif [[ -n "$HOOK_FAILS" ]]; then
+if [[ -n "$HOOK_FAILS" ]]; then
   record_check "mode_expected" "FAIL" "Hook error in logs: ${HOOK_FAILS%%$'\n'*}"
+elif [[ -n "$T2_STATUS" ]]; then
+  if [[ "$T2_STATUS" == failed:* ]]; then
+    record_check "mode_expected" "FAIL" "Kext reported runtime failure (IOResources: ${T2_STATUS})"
+  elif [[ "$HOST_CLASS" == "native_t2" && "$HAS_T2_FORCE" -eq 0 ]]; then
+    if [[ "$T2_STATUS" == dormant:* ]]; then
+      record_check "mode_expected" "PASS" "Dormant on native Tahoe T2 model (IOResources: ${T2_STATUS})"
+    else
+      record_check "mode_expected" "FAIL" "Expected dormancy on native Tahoe T2 without -t2tahoeforce (IOResources: ${T2_STATUS})"
+    fi
+  elif [[ "$HOST_CLASS" == "dropped_t2" && "$DARWIN_MAJOR" == "25" && "$HAS_T2_DORMANT" -eq 0 && "$HAS_T2_OFF" -eq 0 ]]; then
+    if [[ "$T2_STATUS" == "active" ]]; then
+      record_check "mode_expected" "PASS" "Active mode initialized cleanly (IOResources: active)"
+    else
+      record_check "mode_expected" "FAIL" "Expected active mode on dropped T2 Tahoe host (IOResources: ${T2_STATUS})"
+    fi
+  else
+    record_check "mode_expected" "PASS" "Kext state consistent with current host/boot-args (IOResources: ${T2_STATUS})"
+  fi
+elif [[ -z "$T2_LOGS" ]]; then
+  record_check "mode_expected" "WARN" "No t2fixup status property or log entries found for current boot (Release Lilu IOLog or rolled log buffer)"
 elif [[ "$HOST_CLASS" == "native_t2" && "$HAS_T2_FORCE" -eq 0 ]]; then
   if [[ -n "$DORMANT_LOG" && -z "$INIT_OK" ]]; then
     record_check "mode_expected" "PASS" "Dormant on native Tahoe T2 model"
