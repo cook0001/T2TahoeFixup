@@ -79,6 +79,7 @@ bool isDroppedWifiApBoardId(uint32_t boardId);
 bool isDroppedWifiBridgeModel(const char *model, size_t len);
 bool isDroppedWifiBoardId(const char *boardId, size_t len);
 bool isInstallerSysctlProcess(const char *procName);
+bool isHwTargetSysctlCaller(int pid, const char *procName);
 bool isApBoardIdSpoofProcess(const char *procName);
 bool isBuildManifestPatchProcess(const char *procName);
 bool isStage1UnarchiveProcess(const char *procName);

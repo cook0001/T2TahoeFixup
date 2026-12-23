@@ -986,6 +986,7 @@ void testTargetIdentityProfiles() {
 }
 
 void testInstallerSysctlProcessPolicy() {
+	using t2fixup::isHwTargetSysctlCaller;
 	using t2fixup::isInstallerSysctlProcess;
 
 	// Installer, OTA, Bootability, Ramrod, Cryptex, and NRD targets must match.
@@ -1067,6 +1068,25 @@ void testInstallerSysctlProcessPolicy() {
 	assert(!isInstallerSysctlProcess("zsh"));
 	assert(!isInstallerSysctlProcess(""));
 	assert(!isInstallerSysctlProcess(nullptr));
+
+	// hw.target also matches PID 1 (dyld/libignition before launchd main()) without
+	// broadening kern.hv_vmm_present, hw.model, or non-PID-1 callers.
+	assert(isHwTargetSysctlCaller(1, "launchd"));
+	assert(isHwTargetSysctlCaller(1, ""));
+	assert(isHwTargetSysctlCaller(1, nullptr));
+	assert(isHwTargetSysctlCaller(512, "com.apple.MobileSoftwareUpdate.UpdateBrainService"));
+	assert(isHwTargetSysctlCaller(204, "cryptexd"));
+	assert(!isHwTargetSysctlCaller(0, "kernel_task"));
+	assert(!isHwTargetSysctlCaller(-1, "launchd"));
+	assert(!isHwTargetSysctlCaller(2, "launchd"));
+	assert(!isHwTargetSysctlCaller(2, "launchd_sim"));
+	assert(!isHwTargetSysctlCaller(42, "bridgeosupdated"));
+	assert(!isHwTargetSysctlCaller(99, "Safari"));
+	assert(!isHwTargetSysctlCaller(100, "sysctl"));
+	assert(!isHwTargetSysctlCaller(101, "remoted"));
+	assert(!isHwTargetSysctlCaller(102, "eoshostd"));
+	assert(!isHwTargetSysctlCaller(103, ""));
+	assert(!isHwTargetSysctlCaller(104, nullptr));
 }
 
 void testVfsNameiPathClassification() {

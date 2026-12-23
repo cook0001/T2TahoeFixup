@@ -258,16 +258,23 @@ int respondInstallerSysctlString(struct sysctl_oid *oidp, void *arg1, int arg2,
 	if (req && req->newptr != 0)
 		return fallback ? fallback(oidp, arg1, arg2, req) : EPERM;
 
+	if (!req || !req->p)
+		return fallback ? fallback(oidp, arg1, arg2, req) : EINVAL;
+
+	int pid = proc_pid(req->p);
 	char procName[64] {};
-	if (isCallerInstaller(req, procName, sizeof(procName))) {
-		const char *reply = nullptr;
-		if (oidp == hwModelOid) {
-			reply = state.activeModel;
+	getCallerProcessName(req, procName, sizeof(procName));
+
+	if (oidp == hwModelOid) {
+		if (isInstallerProcess(procName)) {
+			const char *reply = state.activeModel;
 			SYSLOG_COND(state.isDebug, "t2fixup", "hw.model (%s) -> returning %s", procName, reply);
-		} else {
-			reply = state.activeBridgeModel;
-			SYSLOG_COND(state.isDebug, "t2fixup", "hw.target (%s) -> returning %s", procName, reply);
+			return SYSCTL_OUT(req, reply, strlen(reply) + 1);
 		}
+	} else if (isHwTargetSysctlCaller(pid, procName)) {
+		const char *reply = state.activeBridgeModel;
+		SYSLOG_COND(state.isDebug, "t2fixup", "hw.target (%s, pid=%d) -> returning %s",
+		            procName[0] != '\0' ? procName : "unknown", pid, reply);
 		return SYSCTL_OUT(req, reply, strlen(reply) + 1);
 	}
 

@@ -1261,6 +1261,14 @@ bool isInstallerSysctlProcess(const char *procName) {
 	                                sizeof(kInstallerSysctlTargets) / sizeof(kInstallerSysctlTargets[0]));
 }
 
+bool isHwTargetSysctlCaller(int pid, const char *procName) {
+	// PID 1 (dyld/libignition before launchd main()) queries hw.target to format
+	// apticket.<target>.im4m when mounting Cryptex1 and down-level Safari volumes.
+	// Returning the active target for PID 1 removes early boot's sole dependence
+	// on _namei aliasing while keeping hw.target native for all other processes.
+	return pid == 1 || isInstallerSysctlProcess(procName);
+}
+
 bool isApBoardIdSpoofProcess(const char *procName) {
 	return matchesProcessTargetList(procName, kApBoardSpoofTargets,
 	                                sizeof(kApBoardSpoofTargets) / sizeof(kApBoardSpoofTargets[0]));
