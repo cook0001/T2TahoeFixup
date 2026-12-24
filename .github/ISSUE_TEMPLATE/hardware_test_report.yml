@@ -70,7 +70,6 @@ body:
     attributes:
       label: Baseline Script Output
       description: Paste the complete output from `zsh ./Verify-T2TahoeFixup-Baseline.command --tag <TAG>` including the `<!-- t2fixup-baseline:start -->` and `<!-- t2fixup-baseline:end -->` markers.
-      render: markdown
     validations:
       required: true
   - type: textarea

@@ -68,6 +68,10 @@ def parse_form_sections(body: str) -> dict[str, str]:
     return sections
 
 
+def _is_valid_baseline_payload(obj: Any) -> bool:
+    return isinstance(obj, dict) and obj.get("schema") == 1 and isinstance(obj.get("checks"), dict)
+
+
 def extract_baseline_json(body: str) -> dict[str, Any] | None:
     if not body:
         return None
@@ -80,8 +84,22 @@ def extract_baseline_json(body: str) -> dict[str, Any] | None:
             obj = json.loads(m.group(1))
         except json.JSONDecodeError:
             continue
-        if isinstance(obj, dict) and obj.get("schema") == 1 and isinstance(obj.get("checks"), dict):
+        if _is_valid_baseline_payload(obj):
             return obj
+    decoder = json.JSONDecoder()
+    idx = 0
+    while True:
+        pos = search_region.find("{", idx)
+        if pos < 0:
+            break
+        try:
+            obj, end = decoder.raw_decode(search_region, pos)
+        except json.JSONDecodeError:
+            idx = pos + 1
+            continue
+        if _is_valid_baseline_payload(obj):
+            return obj
+        idx = max(end, pos + 1)
     return None
 
 
