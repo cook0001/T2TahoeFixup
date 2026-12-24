@@ -234,6 +234,57 @@ class TestCycleSyncAndGate(unittest.TestCase):
         }
         return f"<!-- t2fixup-baseline:start -->\n```json\n{json.dumps(payload)}\n```\n<!-- t2fixup-baseline:end -->"
 
+    def test_extracts_unfenced_baseline_json_stripped_by_github_form_render(self) -> None:
+        payload = {
+            "schema": 1,
+            "cycle_tag": "v1.2.1-rc.5",
+            "verdict": "PASS",
+            "host_class": "dropped_t2",
+            "model": "Macmini8,1",
+            "kext_version": "1.2.1",
+            "boot_args": "keepsyms=1 -v -t2dbg",
+            "checks": {
+                "native_board_id": {"status": "PASS", "detail": "ok"},
+                "hardware_sep": {"status": "PASS", "detail": "ok"},
+                "nvram_hygiene": {"status": "PASS", "detail": "ok"},
+                "scoped_spoof_isolation": {"status": "PASS", "detail": "ok"},
+            },
+        }
+        # Mirrors GitHub Issue Form render:markdown output where inner ```json fences are stripped.
+        stripped_block = (
+            "```markdown\n"
+            "<!-- t2fixup-baseline:start -->\n"
+            "### T2TahoeFixup Baseline Report\n"
+            "| `os_target` | `PASS` | note {not json} |\n\n\n"
+            f"{json.dumps(payload)}\n\n"
+            "<!-- t2fixup-baseline:end -->\n"
+            "user@Mac-Mini ~ %\n"
+            "```"
+        )
+        parsed = test_cycle.parse_report_issue(
+            make_report_issue(
+                30,
+                tag="v1.2.1-rc.5",
+                model="Macmini8,1 (j174ap)",
+                result="PASS",
+                labels=["hardware-test-report", "verified-report"],
+                baseline_md=stripped_block,
+            )
+        )
+        self.assertEqual(parsed.warnings, [])
+        self.assertEqual(parsed.kext_version, "1.2.1")
+        self.assertEqual(parsed.boot_args, "keepsyms=1 -v -t2dbg")
+        self.assertEqual(
+            test_cycle.format_checks_cell(parsed),
+            "board:PASS SEP:PASS NVRAM:PASS scope:PASS",
+        )
+        self.assertTrue(test_cycle.is_verified_pass(parsed, "1.2.1"))
+
+        template_text = (REPO_ROOT / ".github" / "ISSUE_TEMPLATE" / "hardware_test_report.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("render: markdown", template_text)
+
     def test_unverified_pass_does_not_satisfy_gate_until_labeled(self) -> None:
         r1 = test_cycle.parse_report_issue(
             make_report_issue(
