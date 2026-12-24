@@ -149,12 +149,18 @@ extract_ioreg_prop() {
   local dump="$1"
   local prop="$2"
   print -r -- "$dump" | awk -v key="\"$prop\"" '
-    !found && index($0, key) > 0 {
+    !found {
       line = $0
-      sub(/^.*= */, "", line)
-      gsub(/^[<"]+|[>"]+$/, "", line)
-      print line
-      found = 1
+      sub(/^[[:space:]|]+/, "", line)
+      if (substr(line, 1, length(key)) == key) {
+        rest = substr(line, length(key) + 1)
+        if (rest ~ /^[[:space:]]*=/) {
+          sub(/^[[:space:]]*=[[:space:]]*/, "", rest)
+          gsub(/^[<"]+|[>"]+$/, "", rest)
+          print rest
+          found = 1
+        }
+      }
     }
   '
 }

@@ -80,6 +80,11 @@ def build_mock_t2_env(
         f'  "{cls}") echo "+-o {cls} <class {cls}, registered, matched, active>" ;;'
         for cls in sorted(ioservices)
     )
+    iores_matched_line = (
+        '      "IOResourceMatched" = ("IOKit","org.t2tahoefixup.status","IOBSD")\n'
+        if t2_status
+        else '      "IOResourceMatched" = ("IOKit","IOBSD")\n'
+    )
     iores_status_line = f'      "org.t2tahoefixup.status" = "{t2_status}"\n' if t2_status else ""
     write_mock_bin(
         bin_dir,
@@ -97,7 +102,7 @@ if [ "$1" = "-n" ] && [ "$2" = "IOResources" ]; then
   cat <<'EOF'
 +-o IOResources  <class IOResources, registered, matched, active>
     {{
-{iores_status_line}      "IOBSD" = "IOService"
+{iores_matched_line}{iores_status_line}      "IOBSD" = "IOService"
     }}
 EOF
   exit 0
