@@ -827,11 +827,6 @@ bool formatShadowManifestPath(const char *dir, size_t slotIdx, char *outPath, si
 
 namespace {
 
-struct TargetApBoardEntry {
-	const char *bridgeModel;
-	uint32_t apBoardId;
-};
-
 struct DroppedWifiT2Identity {
 	const char *bridgeModel;
 	uint32_t apBoardId;
@@ -847,15 +842,98 @@ constexpr DroppedWifiT2Identity kDroppedWifiT2Identities[] = {
 	{ "j230kap", 0x3F, "Mac-0CFF9C7C2B63DF8D" }, // MacBookAir9,1 (BCM4377b)
 };
 
-constexpr TargetApBoardEntry kTargetApBoardIds[] = {
-	{ "j152fap",     0x3A }, // MacBookPro16,1
-	{ "j160ap",      0x0F }, // MacPro7,1
-	{ "j185ap",      0x22 }, // iMac20,1
-	{ "j185fap",     0x23 }, // iMac20,2
-	{ "j214ap",      0x1E }, // MacBookPro16,2
-	{ "j214kap",     0x3E }, // MacBookPro16,2
-	{ "j215ap",      0x38 }, // MacBookPro16,4
-	{ "x86legacyap", 0xF0 }, // Generic x86_64
+// Native Tahoe T2 target profiles (ordered so canonical MacBookPro16,2 j214kap precedes alias/override entries).
+constexpr TargetIdentityProfile kTargetIdentityProfiles[] = {
+	{ "MacBookPro16,1", "Mac-E1008331FDC96864", "j152fap",     0x3A }, // 16" dual-GPU MBP
+	{ "MacBookPro16,2", "Mac-5F9802EFE386AA28", "j214kap",     0x3E }, // 13" iGPU MBP (default)
+	{ "MacBookPro16,2", "Mac-5F9802EFE386AA28", "j214ap",      0x1E }, // 13" iGPU MBP (override alias)
+	{ "MacBookPro16,4", "Mac-A61BADE1FDAD7B05", "j215ap",      0x38 }, // 16" dual-GPU MBP
+	{ "iMac20,1",       "Mac-CFF7D910A743CAAF", "j185ap",      0x22 }, // 27" 5K iMac
+	{ "iMac20,2",       "Mac-AF89B6D9451A490B", "j185fap",     0x23 }, // 27" 5K iMac (high-end dGPU)
+	{ "MacPro7,1",      "Mac-27AD2F918AE68F61", "j160ap",      0x0F }, // Headless desktop
+	{ "MacBookPro16,2", "Mac-5F9802EFE386AA28", "x86legacyap", 0xF0 }, // Generic x86_64 override
+};
+
+enum TargetProfileIndex : size_t {
+	kProfileMacBookPro16_1 = 0,
+	kProfileMacBookPro16_2 = 1,
+	kProfileIMac20_1 = 4,
+	kProfileIMac20_2 = 5,
+};
+
+struct DroppedT2TargetMapping {
+	const char *bridgeModel;
+	uint32_t apBoardId;
+	const char *boardId;
+	size_t targetProfileIdx;
+};
+
+constexpr DroppedT2TargetMapping kDroppedT2TargetMappings[kDroppedIdentityCount] = {
+	{ "j680ap",  0x0B, "Mac-937A206F2EE63C01", kProfileMacBookPro16_1 }, // MacBookPro15,1 -> MacBookPro16,1
+	{ "j780ap",  0x07, "Mac-1E7E29AD0135F9BC", kProfileMacBookPro16_1 }, // MacBookPro15,3 -> MacBookPro16,1
+	{ "j132ap",  0x0C, "Mac-827FB448E656EC26", kProfileMacBookPro16_2 }, // MacBookPro15,2 -> MacBookPro16,2
+	{ "j213ap",  0x18, "Mac-53FDB3D8DB8CA971", kProfileMacBookPro16_2 }, // MacBookPro15,4 -> MacBookPro16,2
+	{ "j223ap",  0x3B, "Mac-E7203C0F68AA0004", kProfileMacBookPro16_2 }, // MacBookPro16,3 -> MacBookPro16,2
+	{ "j140kap", 0x17, "Mac-827FAC58A8FDFA22", kProfileMacBookPro16_2 }, // MacBookAir8,1  -> MacBookPro16,2
+	{ "j140aap", 0x37, "Mac-226CB3C6A851A671", kProfileMacBookPro16_2 }, // MacBookAir8,2  -> MacBookPro16,2
+	{ "j230kap", 0x3F, "Mac-0CFF9C7C2B63DF8D", kProfileMacBookPro16_2 }, // MacBookAir9,1  -> MacBookPro16,2
+	{ "j137ap",  0x0A, "Mac-7BA5B2D9E42DDD94", kProfileIMac20_2       }, // iMacPro1,1     -> iMac20,2
+	{ "j174ap",  0x0E, "Mac-7BA5B2DFE22DDD8C", kProfileIMac20_1       }, // Macmini8,1     -> iMac20,1
+};
+
+// Processes allowed to observe spoofed kern.hv_vmm_present, hw.model, hw.product,
+// and hw.target sysctl values during macOS installation, OTA updates, Bootability,
+// and Cryptex operations. Explicitly excludes bridgeOS/EFI firmware updaters and
+// T2 comms daemons (bridgeOSUpdate, bridgeosupdated, bosUpdateProxy,
+// FirmwareUpdateLauncher, efiupdater, remoted, eoshostd, multiversed,
+// xartstorageremoted), Safari/WebKit, kernel_task, launchd, diagnostics, and
+// unrelated com.apple.Mobile* daemons.
+constexpr const char *kInstallerSysctlTargets[] = {
+	"com.apple.MobileSoftwareUpdate.",
+	"com.apple.MobileSoftwareUpdate.CleanupPreparePathService",
+	"com.apple.MobileSoftwareUpdate.CryptegraftService",
+	"com.apple.MobileSoftwareUpdate.UpdateBrainService",
+	"com.apple.NRD.",
+	"com.apple.mobile.softwareupdated",
+	"NRDUpdated",
+	"UpdateBrainService",
+	"UpdateBrain",
+	"CleanupPreparePathService",
+	"CryptegraftService",
+	"Cryptegraft",
+	"cryptegraft",
+	"MobileSoftwareUpdate",
+	"OSInstaller",
+	"osinstallersetupd",
+	"OSISetup",
+	"startosinstall",
+	"installer",
+	"Installer Progress",
+	"softwareupdated",
+	"InstallAssistant",
+	"system_installd",
+	"installd",
+	"OSUpdateAssistant",
+	"osupdateassistd",
+	"osupdateassist",
+	"macOS Update Assistant",
+	"macOS-Updateassistent",
+	"macOS-Updateass",
+	"mobileassetd",
+	"Install macOS",
+	"bootinstalld",
+	"ramrod",
+	"cryptexd",
+	"cryptexctl",
+};
+
+// Seeding.framework beta-enrollment daemons that query bpapi.apple.com using
+// hw.product (X-Product-Type via MobileGestalt/AppleSystemInfo) and hw.model
+// (X-MMe-Client-Info via AuthKit). Scoped strictly to hw.model and hw.product
+// without exposing kern.hv_vmm_present, hw.target, ApBoardID, or BuildManifest.
+constexpr const char *kBetaEnrollmentSysctlTargets[] = {
+	"betaenrollmentagent",
+	"betaenrollmentd",
 };
 
 // Processes that evaluate Cryptex1/Splat global tickets or MSU BuildManifest
@@ -1063,15 +1141,69 @@ SecureBootNvramVar classifySecureBootNvramKey(const char *key) {
 	return SecureBootNvramVar::None;
 }
 
-uint32_t resolveTargetApBoardId(const char *bridgeModel) {
+const TargetIdentityProfile *resolveTargetProfileByBridgeModel(const char *bridgeModel) {
 	if (!bridgeModel || bridgeModel[0] == '\0')
-		return kDefaultTargetApBoardId;
+		return nullptr;
 
 	size_t modelLen = strlen(bridgeModel);
-	for (const auto &entry : kTargetApBoardIds) {
+	for (const auto &entry : kTargetIdentityProfiles) {
 		if (iequalsSpan(bridgeModel, modelLen, entry.bridgeModel, strlen(entry.bridgeModel)))
-			return entry.apBoardId;
+			return &entry;
 	}
+	return nullptr;
+}
+
+const TargetIdentityProfile *resolveTargetProfileByBoardId(const char *boardId) {
+	if (!boardId || boardId[0] == '\0')
+		return nullptr;
+
+	size_t boardLen = strlen(boardId);
+	for (const auto &entry : kTargetIdentityProfiles) {
+		if (iequalsSpan(boardId, boardLen, entry.boardId, strlen(entry.boardId)))
+			return &entry;
+	}
+	return nullptr;
+}
+
+const TargetIdentityProfile *resolveTargetProfileForDroppedApBoardId(uint32_t boardId) {
+	for (const auto &entry : kDroppedT2TargetMappings) {
+		if (entry.apBoardId == boardId)
+			return &kTargetIdentityProfiles[entry.targetProfileIdx];
+	}
+	return nullptr;
+}
+
+const TargetIdentityProfile *resolveTargetProfileForDroppedBridgeModel(const char *model, size_t len) {
+	if (!model || len == 0)
+		return nullptr;
+	while (len > 0 && model[len - 1] == '\0')
+		--len;
+	if (len == 0)
+		return nullptr;
+	for (const auto &entry : kDroppedT2TargetMappings) {
+		if (iequalsSpan(model, len, entry.bridgeModel, strlen(entry.bridgeModel)))
+			return &kTargetIdentityProfiles[entry.targetProfileIdx];
+	}
+	return nullptr;
+}
+
+const TargetIdentityProfile *resolveTargetProfileForDroppedBoardId(const char *boardId, size_t len) {
+	if (!boardId || len == 0)
+		return nullptr;
+	while (len > 0 && boardId[len - 1] == '\0')
+		--len;
+	if (len == 0)
+		return nullptr;
+	for (const auto &entry : kDroppedT2TargetMappings) {
+		if (iequalsSpan(boardId, len, entry.boardId, strlen(entry.boardId)))
+			return &kTargetIdentityProfiles[entry.targetProfileIdx];
+	}
+	return nullptr;
+}
+
+uint32_t resolveTargetApBoardId(const char *bridgeModel) {
+	if (const TargetIdentityProfile *profile = resolveTargetProfileByBridgeModel(bridgeModel))
+		return profile->apBoardId;
 	return kDefaultTargetApBoardId;
 }
 
@@ -1134,6 +1266,25 @@ bool isDroppedWifiBoardId(const char *boardId, size_t len) {
 	return false;
 }
 
+bool isInstallerSysctlProcess(const char *procName) {
+	return matchesProcessTargetList(procName, kInstallerSysctlTargets,
+	                                sizeof(kInstallerSysctlTargets) / sizeof(kInstallerSysctlTargets[0]));
+}
+
+bool isHwModelSysctlProcess(const char *procName) {
+	return isInstallerSysctlProcess(procName) ||
+	       matchesProcessTargetList(procName, kBetaEnrollmentSysctlTargets,
+	                                sizeof(kBetaEnrollmentSysctlTargets) / sizeof(kBetaEnrollmentSysctlTargets[0]));
+}
+
+bool isHwTargetSysctlCaller(int pid, const char *procName) {
+	// PID 1 (dyld/libignition before launchd main()) queries hw.target to format
+	// apticket.<target>.im4m when mounting Cryptex1 and down-level Safari volumes.
+	// Returning the active target for PID 1 removes early boot's sole dependence
+	// on _namei aliasing while keeping hw.target native for all other processes.
+	return pid == 1 || isInstallerSysctlProcess(procName);
+}
+
 bool isApBoardIdSpoofProcess(const char *procName) {
 	return matchesProcessTargetList(procName, kApBoardSpoofTargets,
 	                                sizeof(kApBoardSpoofTargets) / sizeof(kApBoardSpoofTargets[0]));
@@ -1175,6 +1326,130 @@ bool isReadOnlyManifestNameiOp(uint32_t cnNameiop, uint32_t niOp) {
 	default:
 		return false;
 	}
+}
+
+namespace {
+
+// Caller guarantees path[i] == lit[0]; inline byte checks avoid out-of-line _memcmp calls under -fno-builtin.
+template <size_t N>
+inline bool matchesLiteralAt(const char *path, size_t i, size_t rem, const char (&lit)[N]) {
+	static_assert(N >= 3, "Expected literal of at least 2 characters");
+	constexpr size_t kLen = N - 1;
+	if (rem < kLen || path[i + 1] != lit[1])
+		return false;
+	for (size_t k = 2; k < kLen; ++k) {
+		if (path[i + k] != lit[k])
+			return false;
+	}
+	return true;
+}
+
+inline bool isManifestTokenBoundary(char c) {
+	return c == '\0' || c == '/' || c == '.' || c == '-' || c == '_';
+}
+
+} // namespace
+
+VfsNameiPathKind classifyVfsNameiPath(const char *path, size_t pathLen, bool checkWifiFirmware) {
+	if (!path || pathLen == 0)
+		return VfsNameiPathKind::None;
+
+	bool allowWifi = checkWifiFirmware && path[0] == '/' &&
+	                 !(pathLen >= 11 && matchesLiteralAt(path, 0, pathLen, "/usr/local/"));
+	bool sawBuildManifest = false;
+	bool sawManifestInc = false;
+	bool sawIm4m = false;
+
+	for (size_t i = 0; i < pathLen; ++i) {
+		size_t rem = pathLen - i;
+		switch (path[i]) {
+		case 'C':
+			if (allowWifi &&
+			    (matchesLiteralAt(path, i, rem, "C-4355__") ||
+			     matchesLiteralAt(path, i, rem, "C-4377__"))) {
+				return VfsNameiPathKind::WifiFirmware;
+			}
+			break;
+		case 'B':
+			if (!sawBuildManifest && matchesLiteralAt(path, i, rem, "BuildManifest.plist")) {
+				if (!allowWifi)
+					return VfsNameiPathKind::BuildManifest;
+				sawBuildManifest = true;
+			}
+			break;
+		case '.':
+			if (!sawIm4m && matchesLiteralAt(path, i, rem, ".im4m")) {
+				sawIm4m = true;
+				sawManifestInc = true;
+			}
+			break;
+		case 'r':
+			if (!sawManifestInc && matchesLiteralAt(path, i, rem, "root_hash"))
+				sawManifestInc = true;
+			break;
+		case 'R':
+			if (!sawManifestInc && matchesLiteralAt(path, i, rem, "RootHash"))
+				sawManifestInc = true;
+			break;
+		case 'm':
+			if (!sawManifestInc &&
+			    (matchesLiteralAt(path, i, rem, "mtree") ||
+			     matchesLiteralAt(path, i, rem, "manifest"))) {
+				sawManifestInc = true;
+			}
+			break;
+		case 'M':
+			if (!sawManifestInc && matchesLiteralAt(path, i, rem, "Manifest"))
+				sawManifestInc = true;
+			break;
+		default:
+			break;
+		}
+	}
+
+	if (sawBuildManifest)
+		return VfsNameiPathKind::BuildManifest;
+	if (!sawManifestInc)
+		return VfsNameiPathKind::None;
+
+	static constexpr const char *kExcluded[] = {
+		"USBCUpdater", "UpdateBundle", "AssetData", ".bom", "Config.plist", "Locked Files"
+	};
+	for (const char *ex : kExcluded) {
+		if (findExact(path, pathLen, ex, strlen(ex)) != nullptr)
+			return VfsNameiPathKind::None;
+	}
+
+	// Exclude raw trustcache payloads, but allow per-model trustcache .im4m manifests
+	// (e.g. BaseSystem.dmg.x86.trustcache.<model>.im4m).
+	if (!sawIm4m && findExact(path, pathLen, "trustcache", 10) != nullptr)
+		return VfsNameiPathKind::None;
+
+	return VfsNameiPathKind::ManifestCandidate;
+}
+
+bool hasManifestAliasToken(const char *path, size_t pathLen) {
+	if (!path || pathLen < 6)
+		return false;
+
+	for (size_t i = 0; i < pathLen; ++i) {
+		if (i > 0 && !isManifestTokenBoundary(path[i - 1]))
+			continue;
+
+		char c = toLowerAscii(path[i]);
+		size_t rem = pathLen - i;
+		if (c == 'm' && rem >= 20 &&
+		    toLowerAscii(path[i + 1]) == 'a' &&
+		    toLowerAscii(path[i + 2]) == 'c' &&
+		    path[i + 3] == '-') {
+			return true;
+		}
+		if (c == 'j' && rem >= 6 &&
+		    path[i + 1] >= '0' && path[i + 1] <= '9') {
+			return true;
+		}
+	}
+	return false;
 }
 
 bool isWifiFirmwareLoaderProcess(const char *procName) {

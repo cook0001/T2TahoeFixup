@@ -1,6 +1,8 @@
 #include <Headers/kern_api.hpp>
 #include <Headers/kern_util.hpp>
 #include <Headers/plugin_start.hpp>
+#include <IOKit/IOService.h>
+#include <libkern/c++/OSString.h>
 
 #include "t2_acm.hpp"
 #include "t2_config.hpp"
@@ -54,12 +56,23 @@ KernelPatcher::KextInfo kextList[] = {
 	},
 };
 
+void publishStatus(const char *status) {
+	IOService *resources = IOService::getResourceService();
+	if (!resources || !status)
+		return;
+	if (OSString *val = OSString::withCString(status)) {
+		resources->setProperty("org.t2tahoefixup.status", val);
+		val->release();
+	}
+}
+
 void processKernel(KernelPatcher &patcher) {
 	if (getKernelVersion() < KernelVersion::Tahoe) {
 		t2fixup::state.isDormant = true;
 		kextList[1].switchOff();
 		kextList[2].switchOff();
 		kextList[3].switchOff();
+		publishStatus("dormant:pre-tahoe");
 		return;
 	}
 
@@ -68,6 +81,7 @@ void processKernel(KernelPatcher &patcher) {
 		kextList[1].switchOff();
 		kextList[2].switchOff();
 		kextList[3].switchOff();
+		publishStatus("dormant:native");
 		SYSLOG("t2fixup", "Native model officially Tahoe-supported; skipping all hooks");
 		return;
 	}
@@ -78,9 +92,12 @@ void processKernel(KernelPatcher &patcher) {
 		kextList[1].switchOff();
 		kextList[2].switchOff();
 		kextList[3].switchOff();
+		publishStatus("dormant:bootarg");
 		SYSLOG("t2fixup", "Staying dormant; sysctl and VFS hooks disabled");
 		return;
 	}
+
+	t2fixup::logActiveTargetProfile();
 
 	if (t2fixup::state.noApBoardFix) {
 		kextList[1].switchOff();
@@ -98,6 +115,7 @@ void processKernel(KernelPatcher &patcher) {
 		kextList[1].switchOff();
 		kextList[2].switchOff();
 		kextList[3].switchOff();
+		publishStatus("failed:sysctl");
 		return;
 	}
 
@@ -109,6 +127,7 @@ void processKernel(KernelPatcher &patcher) {
 	if (t2fixup::state.isDroppedWifiModel && !t2fixup::state.noBtCoexFix)
 		t2fixup::hookWlanBtCoexSymbols(patcher, KernelPatcher::KernelID);
 
+	publishStatus("active");
 	SYSLOG("t2fixup", "Kernel initialization complete");
 }
 
@@ -140,8 +159,10 @@ void onKextLoad(void *, KernelPatcher &patcher, size_t index, mach_vm_address_t 
 void pluginStart() {
 	SYSLOG("t2fixup", "T2TahoeFixup %s (%s) starting", xStringify(MODULE_VERSION), T2_BUILD_TAG);
 
-	if (getKernelVersion() < KernelVersion::Tahoe)
+	if (getKernelVersion() < KernelVersion::Tahoe) {
+		publishStatus("dormant:pre-tahoe");
 		return;
+	}
 
 	t2fixup::readBootArguments();
 

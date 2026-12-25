@@ -31,8 +31,9 @@ def build_mock_t2_env(
     root: Path,
     *,
     hw_model: str = "MacBookPro15,4",
+    hw_target: str | None = None,
     board_id: str = "Mac-53FDB3D8DB8CA971",
-    bridge_model: str = "j214kap",
+    bridge_model: str = "j213ap",
     ap_board_nvram: str = "%18%00%00%00",
     sb_hw_model: str = "j213ap%00",
     sb_policy: str = "%00",
@@ -41,13 +42,18 @@ def build_mock_t2_env(
     hv_vmm: str = "0",
     t2_loaded: bool = True,
     t2_ver: str = "1.1.8",
+    t2_status: str = "",
     t2_logs: str = "2026-12-11 kernel: t2fixup: Kernel initialization complete",
+    boot_t2_logs: str | None = None,
+    boottime: str = "",
     ioservices: set[str] | None = None,
 ) -> dict[str, str]:
+    if hw_target is None:
+        hw_target = bridge_model.upper()
     if ioservices is None:
         ioservices = {
             "X86PlatformPlugin",
-            "AppleGraphicsPowerManagement",
+            "AGPMController",
             "AppleTopCaseDriverV2",
             "AppleCredentialManager",
             "AppleSEPManager",
@@ -65,13 +71,21 @@ def build_mock_t2_env(
         bin_dir,
         "sysctl",
         f'if [ "$2" = "hw.model" ]; then echo "{hw_model}"; '
-        f'elif [ "$2" = "kern.hv_vmm_present" ]; then echo "{hv_vmm}"; fi',
+        f'elif [ "$2" = "hw.target" ]; then echo "{hw_target}"; '
+        f'elif [ "$2" = "kern.hv_vmm_present" ]; then echo "{hv_vmm}"; '
+        f'elif [ "$2" = "kern.boottime" ]; then echo "{boottime}"; fi',
     )
 
     cls_checks = "\n".join(
         f'  "{cls}") echo "+-o {cls} <class {cls}, registered, matched, active>" ;;'
         for cls in sorted(ioservices)
     )
+    iores_matched_line = (
+        '      "IOResourceMatched" = ("IOKit","org.t2tahoefixup.status","IOBSD")\n'
+        if t2_status
+        else '      "IOResourceMatched" = ("IOKit","IOBSD")\n'
+    )
+    iores_status_line = f'      "org.t2tahoefixup.status" = "{t2_status}"\n' if t2_status else ""
     write_mock_bin(
         bin_dir,
         "ioreg",
@@ -81,6 +95,15 @@ def build_mock_t2_env(
   | "board-id" = <"{board_id}">
   | "bridge-model" = <"{bridge_model}">
   | "BridgeOSHardwareModel" = <"{bridge_model}">
+EOF
+  exit 0
+fi
+if [ "$1" = "-n" ] && [ "$2" = "IOResources" ]; then
+  cat <<'EOF'
++-o IOResources  <class IOResources, registered, matched, active>
+    {{
+{iores_matched_line}{iores_status_line}      "IOBSD" = "IOService"
+    }}
 EOF
   exit 0
 fi
@@ -108,7 +131,21 @@ esac""",
     if t2_loaded:
         kext_lines.append(f"  121  org.t2tahoefixup.T2TahoeFixup ({t2_ver})")
     write_mock_bin(bin_dir, "kmutil", "cat <<'EOF'\n" + "\n".join(kext_lines) + "\nEOF")
-    write_mock_bin(bin_dir, "log", "cat <<'EOF'\n" + t2_logs + "\nEOF")
+    if boot_t2_logs is None:
+        write_mock_bin(bin_dir, "log", "cat <<'EOF'\n" + t2_logs + "\nEOF")
+    else:
+        write_mock_bin(
+            bin_dir,
+            "log",
+            "case \"$*\" in\n"
+            "  *--start*)\n"
+            "    cat <<'EOF'\n" + boot_t2_logs + "\nEOF\n"
+            "    ;;\n"
+            "  *)\n"
+            "    cat <<'EOF'\n" + t2_logs + "\nEOF\n"
+            "    ;;\n"
+            "esac",
+        )
     write_mock_bin(bin_dir, "bioutil", "exit 0")
 
     env = os.environ.copy()
@@ -149,6 +186,7 @@ class TestBaselineCommand(unittest.TestCase):
                 Path(td),
                 hw_model="MacBookPro16,2",  # spoofed SMBIOS model
                 board_id="Mac-0CFF9C7C2B63DF8D",
+                bridge_model="j230kap",
                 ap_board_nvram="?%00%00%00",
                 sb_hw_model="j230kap%00",
             )
@@ -165,11 +203,48 @@ class TestBaselineCommand(unittest.TestCase):
             self.assertEqual(parsed["verdict"], "PASS")
             self.assertEqual(parsed["host_class"], "dropped_t2")
             self.assertEqual(parsed["model"], "MacBookAir9,1")
+            self.assertEqual(parsed["hw_target"], "J230KAP")
             self.assertEqual(parsed["ap_board_id"], "0x3f")
             self.assertEqual(parsed["checks"]["native_board_id"]["status"], "PASS")
+            self.assertEqual(parsed["checks"]["native_bridge_model"]["status"], "PASS")
             self.assertEqual(parsed["checks"]["hardware_sep"]["status"], "PASS")
             self.assertEqual(parsed["checks"]["nvram_hygiene"]["status"], "PASS")
             self.assertEqual(parsed["checks"]["scoped_spoof_isolation"]["status"], "PASS")
+
+    @unittest.skipUnless(shutil.which("zsh"), "zsh required to run baseline command")
+    def test_detects_bridge_model_overwrite_and_accepts_opt_in_workaround(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            env = build_mock_t2_env(
+                Path(td),
+                bridge_model="j214kap",  # overwritten without -t2spoofbridge
+            )
+            proc = subprocess.run(
+                ["zsh", str(BASELINE_SCRIPT), "--tag", "v1.2.1-rc.1", "--json-only"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            parsed = json.loads(proc.stdout)
+            self.assertEqual(parsed["verdict"], "FAIL")
+            self.assertEqual(parsed["checks"]["native_bridge_model"]["status"], "FAIL")
+
+        with tempfile.TemporaryDirectory() as td:
+            env = build_mock_t2_env(
+                Path(td),
+                bridge_model="j214kap",
+                boot_args="-v -t2dbg -t2spoofbridge",
+            )
+            proc = subprocess.run(
+                ["zsh", str(BASELINE_SCRIPT), "--tag", "v1.2.1-rc.1", "--json-only"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            parsed = json.loads(proc.stdout)
+            self.assertEqual(parsed["verdict"], "PASS_WITH_WORKAROUND")
+            self.assertEqual(parsed["checks"]["native_bridge_model"]["status"], "WARN")
 
     @unittest.skipUnless(shutil.which("zsh"), "zsh required to run baseline command")
     def test_detects_board_id_overwrite_and_nvram_leak(self) -> None:
@@ -198,6 +273,7 @@ class TestBaselineCommand(unittest.TestCase):
                 Path(td),
                 hw_model="MacBookPro16,2",
                 board_id="Mac-5F9802EFE386AA28",
+                bridge_model="j214kap",
                 ap_board_nvram=">%00%00%00",
                 sb_hw_model="j214kap%00",
                 t2_logs="2026-12-11 kernel: t2fixup: Genuine native Tahoe model MacBookPro16,2 (Mac-5F9802EFE386AA28); staying dormant",
@@ -213,6 +289,176 @@ class TestBaselineCommand(unittest.TestCase):
             self.assertEqual(parsed["verdict"], "PASS")
             self.assertEqual(parsed["host_class"], "native_t2")
             self.assertEqual(parsed["checks"]["mode_expected"]["status"], "PASS")
+
+    @unittest.skipUnless(shutil.which("zsh"), "zsh required to run baseline command")
+    def test_empty_log_show_header_only_warns_instead_of_failing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            env = build_mock_t2_env(
+                Path(td),
+                hw_model="Macmini8,1",
+                board_id="Mac-7BA5B2DFE22DDD8C",
+                bridge_model="j174ap",
+                ap_board_nvram="%0e%00%00%00",
+                sb_hw_model="j174ap%00",
+                boot_args="keepsyms=1",
+                t2_ver="1.2.1",
+                t2_logs=(
+                    'Filtering the log data using "composedMessage CONTAINS "t2fixup""\n'
+                    "Skipping info and debug messages, pass --info and/or --debug to include.\n"
+                    "Timestamp               Ty Process[PID:TID]"
+                ),
+                ioservices={
+                    "X86PlatformPlugin",
+                    "AGPMController",
+                    "AppleCredentialManager",
+                    "AppleSEPManager",
+                },
+            )
+            proc = subprocess.run(
+                ["zsh", str(BASELINE_SCRIPT), "--tag", "v1.2.1-rc.3", "--json-only"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            parsed = json.loads(proc.stdout)
+            self.assertEqual(parsed["checks"]["native_board_id"]["status"], "PASS")
+            self.assertEqual(parsed["checks"]["mode_expected"]["status"], "WARN")
+            self.assertEqual(parsed["verdict"], "PASS_WITH_WORKAROUND")
+
+    @unittest.skipUnless(shutil.which("zsh"), "zsh required to run baseline command")
+    def test_dual_gpu_macbookpro151_matches_real_agpm_and_mux_classes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            env = build_mock_t2_env(
+                Path(td),
+                hw_model="MacBookPro15,1",
+                board_id="Mac-937A206F2EE63C01",
+                bridge_model="j680ap",
+                ap_board_nvram="%0b%00%00%00",
+                sb_hw_model="j680ap%00",
+                t2_ver="1.2.1",
+                ioservices={
+                    "X86PlatformPlugin",
+                    "AGPM",
+                    "AppleHIDKeyboardEventDriverV2",
+                    "AppleMuxControl",
+                    "AppleCredentialManager",
+                    "AppleKeyStore",
+                },
+            )
+            proc = subprocess.run(
+                ["zsh", str(BASELINE_SCRIPT), "--tag", "v1.2.1-rc.3", "--json-only"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            parsed = json.loads(proc.stdout)
+            self.assertEqual(parsed["checks"]["native_board_id"]["status"], "PASS")
+            self.assertEqual(parsed["verdict"], "PASS")
+
+    @unittest.skipUnless(shutil.which("zsh"), "zsh required to run baseline command")
+    def test_boot_window_log_fallback_recovers_init_log(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            env = build_mock_t2_env(
+                Path(td),
+                hw_model="Macmini8,1",
+                board_id="Mac-7BA5B2DFE22DDD8C",
+                bridge_model="j174ap",
+                ap_board_nvram="%0e%00%00%00",
+                sb_hw_model="j174ap%00",
+                boottime="{ sec = 1797991141, usec = 733671 } Tue Dec 22 19:59:01 2026",
+                t2_ver="1.2.1",
+                t2_logs="Timestamp               Ty Process[PID:TID]",
+                boot_t2_logs=(
+                    "Timestamp               Ty Process[PID:TID]\n"
+                    "2026-12-22 19:59:04.100 Df kernel[0:10] T2TahoeFixup   t2fixup: @ Kernel initialization complete"
+                ),
+            )
+            proc = subprocess.run(
+                ["zsh", str(BASELINE_SCRIPT), "--tag", "v1.2.1-rc.3", "--json-only"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            parsed = json.loads(proc.stdout)
+            self.assertEqual(parsed["checks"]["mode_expected"]["status"], "PASS")
+            self.assertEqual(parsed["verdict"], "PASS")
+
+    @unittest.skipUnless(shutil.which("zsh"), "zsh required to run baseline command")
+    def test_ioresources_status_passes_without_unified_logs_and_catches_failures(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            env = build_mock_t2_env(
+                Path(td),
+                hw_model="Macmini8,1",
+                board_id="Mac-7BA5B2DFE22DDD8C",
+                bridge_model="j174ap",
+                ap_board_nvram="%0e%00%00%00",
+                sb_hw_model="j174ap%00",
+                boot_args="keepsyms=1",
+                t2_ver="1.2.1",
+                t2_status="active",
+                t2_logs="Timestamp               Ty Process[PID:TID]",
+                ioservices={
+                    "X86PlatformPlugin",
+                    "AGPMController",
+                    "AppleCredentialManager",
+                    "AppleSEPManager",
+                },
+            )
+            proc = subprocess.run(
+                ["zsh", str(BASELINE_SCRIPT), "--tag", "v1.2.1-rc.4", "--json-only"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            parsed = json.loads(proc.stdout)
+            self.assertEqual(parsed["checks"]["mode_expected"]["status"], "PASS")
+            self.assertIn("IOResources: active", parsed["checks"]["mode_expected"]["detail"])
+            self.assertEqual(parsed["verdict"], "PASS")
+
+        with tempfile.TemporaryDirectory() as td:
+            env = build_mock_t2_env(
+                Path(td),
+                hw_model="MacBookPro16,2",
+                board_id="Mac-5F9802EFE386AA28",
+                bridge_model="j214kap",
+                ap_board_nvram=">%00%00%00",
+                sb_hw_model="j214kap%00",
+                t2_ver="1.2.1",
+                t2_status="dormant:native",
+                t2_logs="Timestamp               Ty Process[PID:TID]",
+            )
+            proc = subprocess.run(
+                ["zsh", str(BASELINE_SCRIPT), "--tag", "v1.2.1-rc.4", "--json-only"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            parsed = json.loads(proc.stdout)
+            self.assertEqual(parsed["checks"]["mode_expected"]["status"], "PASS")
+            self.assertEqual(parsed["verdict"], "PASS")
+
+        with tempfile.TemporaryDirectory() as td:
+            env = build_mock_t2_env(
+                Path(td),
+                t2_ver="1.2.1",
+                t2_status="failed:sysctl",
+                t2_logs="Timestamp               Ty Process[PID:TID]",
+            )
+            proc = subprocess.run(
+                ["zsh", str(BASELINE_SCRIPT), "--tag", "v1.2.1-rc.4", "--json-only"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            parsed = json.loads(proc.stdout)
+            self.assertEqual(parsed["checks"]["mode_expected"]["status"], "FAIL")
+            self.assertEqual(parsed["verdict"], "FAIL")
 
 
 class TestCycleSyncAndGate(unittest.TestCase):

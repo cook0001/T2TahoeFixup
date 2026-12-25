@@ -35,7 +35,7 @@ The script never writes to NVRAM or disk (unless `--out <path>` is passed) and n
 
 1. macOS/Darwin 25 version and real T2 hardware identity (`ApBoardID`, `HardwareModel`, `board-id`) independent of SMBIOS spoofing.
 2. Loaded `T2TahoeFixup` and `Lilu` versions, active initialization on dropped T2 models, or dormancy on natively supported 2019-2020 T2 Macs.
-3. Native `board-id` preservation (without `-t2spoofboard`) and attachment of `X86PlatformPlugin`, `AppleGraphicsPowerManagement`, laptop `TopCase` drivers, and `AppleMuxControl2` on dual-GPU models.
+3. Native `board-id` and `bridge-model` / `hw.target` preservation (without `-t2spoofboard` / `-t2spoofbridge`) and attachment of `X86PlatformPlugin`, `AppleGraphicsPowerManagement`, laptop `TopCase` drivers, and `AppleMuxControl2` on dual-GPU models.
 4. Active hardware SEP and `AppleCredentialManager` (without `-t2acmfallback`).
 5. Persistent NVRAM cleanliness (no unqualified `bridge-model` or `BridgeOSHardwareModel` keys leaked to flash).
 6. Process-scoped spoof isolation (`kern.hv_vmm_present=0` and unspoofed `ApBoardID` in a normal shell).
@@ -46,8 +46,8 @@ The script never writes to NVRAM or disk (unless `--out <path>` is passed) and n
 Alongside the automated script, verify and note any regressions in:
 
 - Login password, Touch ID (where equipped), Keychain unlock, and FileVault unlock without `-t2acmfallback`.
-- Sleep/wake, idle power and fan behavior, laptop keyboard/trackpad, and GPU switching on dual-GPU models (`MacBookPro15,1`, `MacBookPro15,3`) without `-t2spoofboard`.
-- Any opt-in fallback flag required (`-t2acmfallback` or `-t2spoofboard`) if default boot or install fails; mark such reports `PASS with workaround`.
+- Sleep/wake, idle power and fan behavior, audio/microphone/Hey Siri (`AVFAudio`), laptop keyboard/trackpad, and GPU switching on dual-GPU models (`MacBookPro15,1`, `MacBookPro15,3`) without `-t2spoofboard` or `-t2spoofbridge`.
+- Any opt-in fallback flag required (`-t2acmfallback`, `-t2spoofboard`, or `-t2spoofbridge`) if default boot or install fails; mark such reports `PASS with workaround`.
 - Optional Stage 1 / Stage 2 external-volume Tahoe install or point-release update, checking Cryptex/Splat verification and `BuildManifest.plist` handling.
 
 ## 4. Collect Redacted Diagnostics (Recommended on Any Failure or Workaround)
