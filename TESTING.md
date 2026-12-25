@@ -4,8 +4,8 @@ Each release candidate (`vX.Y.Z-rc.N` or `vX.Y.Z-test.N`) publishes a GitHub Pre
 
 ## Safety Prerequisites
 
-- Test on an external USB volume or dedicated test partition with an external USB OpenCore EFI (`WriteFlash=False`, `LauncherOption=Disabled`) so your internal macOS volume and NVRAM remain untouched.
-- Keep a known-working OpenCore EFI backup before swapping `T2TahoeFixup.kext`.
+- Test on an external USB volume or dedicated test partition with an external USB OpenCore EFI (`WriteFlash=False`, `LauncherOption=Disabled`) so your internal macOS volume and NVRAM remain untouched. For first-time manual OpenCore setup or SSV-safe Wi-Fi setup, see [docs/INSTALL.md](docs/INSTALL.md) and [docs/WIFI.md](docs/WIFI.md).
+- Keep a known-working OpenCore EFI backup before swapping `T2TahoeFixup.kext` (see [docs/KEXT_SWAP.md](docs/KEXT_SWAP.md)).
 - Keep macOS Startup Security Utility set to **No Security** (`AppleSecureBootPolicy == 0x00`) when testing installer, UpdateBrain, or Cryptex1 verification paths; `T2TahoeFixup` intentionally guards its NVRAM identity overrides off under Medium or Full Security.
 - If an unclean shutdown (forced power-off, freeze, kernel panic, or empty battery) leaves the T2 Secure Enclave wedged (`AppleKeyStore: sks timeout strike` on the next boot), boot **native macOS Recovery** (`Command+R`, without OpenCore) and choose **Apple menu -> Restart** — no `nvram -c` or NVRAM reset is needed ([BridgePatcher #1096](https://github.com/bridgepatcher/BridgePatcher/issues/1096)).
 
@@ -21,7 +21,7 @@ curl -fsSLO https://github.com/cook0001/T2TahoeFixup/releases/download/<TAG>/SHA
 shasum -a 256 -c SHA256SUMS.txt
 ```
 
-Install the `Debug` kext (with `-t2dbg` in `boot-args`) when testing a new RC so `t2fixup` initialization and hook logs are captured; use `Release` for steady-state verification.
+Install the `Debug` kext (with `-t2dbg` in `boot-args`) when testing a new RC so `t2fixup` initialization and hook logs are captured; use `Release` for steady-state verification. For step-by-step instructions on mounting the EFI partition, swapping `Debug`/`Release` bundles, toggling `-t2dbg`, and rolling back, see [docs/KEXT_SWAP.md](docs/KEXT_SWAP.md#3-testing-rc-prereleases-cipr-artifacts-and-debug-builds).
 
 ## 2. Run the On-Machine Baseline Script
 
