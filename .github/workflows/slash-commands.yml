@@ -19,7 +19,7 @@ jobs:
       (startsWith(github.event.comment.body, '/help') ||
        startsWith(github.event.comment.body, '/summarize') ||
        startsWith(github.event.comment.body, '/status'))
-    uses: cook0001/.github/.github/workflows/slash-commands-public.yml@36a7651840b132682b83b135afbb9d3f2b7b58ed # main
+    uses: cook0001/.github/.github/workflows/slash-commands-public.yml@565c909e38b5a19ec9685cb7786fbd04d62a81e9 # main
     permissions:
       checks: read # read check runs for /summarize and /status
       contents: read # inspect workflow_dispatch YAML for /help
@@ -60,7 +60,7 @@ jobs:
        startsWith(github.event.comment.body, '/build') ||
        startsWith(github.event.comment.body, '/test-cycle') ||
        startsWith(github.event.comment.body, '/review'))
-    uses: cook0001/.github/.github/workflows/slash-commands-maintainer.yml@36a7651840b132682b83b135afbb9d3f2b7b58ed # main
+    uses: cook0001/.github/.github/workflows/slash-commands-maintainer.yml@565c909e38b5a19ec9685cb7786fbd04d62a81e9 # main
     permissions:
       actions: write # rerun/cancel runs and dispatch workflows
       checks: read # inspect PR check runs before /merge
