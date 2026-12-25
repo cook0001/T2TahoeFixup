@@ -4,7 +4,14 @@ Open-source Lilu kernel extension supporting Intel T2 Macs dropped from macOS Ta
 
 > [!WARNING]
 > **Do not install the Safari 27.2 update on macOS Tahoe if your EFI still uses `T2TahoeFixup 1.1.8` (bundled in `BridgePatcher 4.0.0 beta 1` / `4.0.0.2001000` and `4.0.0 beta 2` / `4.0.0.2002000`).**
-> Safari 27.2 (`Safari27.2TahoeAuto.pkg`) stages a down-level Safari Cryptex (`volume_type 4`) whose `BORD` check fails on the next reboot (`BORD: 13` / `ignite() returned 80`) under `1.1.8` and `1.1.7`. Pause automatic updates until you update `T2TahoeFixup.kext` to [`v1.1.9`](https://github.com/cook0001/T2TahoeFixup/releases/tag/v1.1.9) or newer. Systems already hitting `ignite() returned 80` can be recovered without wiping by following [Swapping Kext Files in an Existing OpenCore EFI](#swapping-kext-files-in-an-existing-opencore-efi).
+> Safari 27.2 (`Safari27.2TahoeAuto.pkg`) stages a down-level Safari Cryptex (`volume_type 4`) whose `BORD` check fails on the next reboot (`BORD: 13` / `ignite() returned 80`) under `1.1.8` and `1.1.7`. Pause automatic updates until you update `T2TahoeFixup.kext` to [`v1.1.9`](https://github.com/cook0001/T2TahoeFixup/releases/tag/v1.1.9) or newer. Systems already hitting `ignite() returned 80` can be recovered without wiping by following [Swapping and Updating Kexts](docs/KEXT_SWAP.md#5-recovering-an-unbootable-mac).
+
+## Guides
+
+- [Installing T2TahoeFixup](docs/INSTALL.md): manual OpenCore EFI setup, companion `boot.efi` ARV patch, NVRAM/SIP configuration, and required T2 invariants (or use [BridgePatcher](https://github.com/bridgepatcher/BridgePatcher) for automated EFI creation).
+- [Swapping and Updating Kexts](docs/KEXT_SWAP.md): updating `T2TahoeFixup.kext` and companion Wi-Fi kexts on an existing EFI, testing RC/CI `Debug` builds, migrating from `1.0.x`/`SpoofVMM`, emergency recovery, and rollback.
+- [SSV-Safe Wi-Fi Setup](docs/WIFI.md): enabling `T2WLANInjector.kext`, `T2WLANHashstore.kext`, and staged donor firmware on the five dropped-Wi-Fi T2 models.
+- [Hardware Testing Cycle & Baseline Protocol](TESTING.md): RC prerelease testing, `Verify-T2TahoeFixup-Baseline.command`, and submitting hardware test reports.
 
 ## Scope
 
@@ -36,57 +43,11 @@ Genuine natively supported T2 Macs running their own board IDs remain dormant un
 
 ## Swapping Kext Files in an Existing OpenCore EFI
 
-To update `T2TahoeFixup.kext` (or test a prerelease/CI build) on an existing BridgePatcher or OpenCore EFI without rebuilding the full EFI:
+To update `T2TahoeFixup.kext` or the companion Wi-Fi kexts (`T2WLANInjector.kext`, `T2WLANHashstore.kext`) on an existing BridgePatcher or OpenCore EFI without rebuilding the full EFI, follow [docs/KEXT_SWAP.md](docs/KEXT_SWAP.md).
 
-1. **Download and extract the kext archive:**
-   Download `T2TahoeFixup-<version>-Release.zip` and `SHA256SUMS.txt` from [Releases](https://github.com/cook0001/T2TahoeFixup/releases/latest) (use `Debug` only when capturing `-t2dbg` logs). Verify the checksum and extract into a temporary folder:
+That guide covers SHA-256 verification, mounting the active EFI partition, clean `rm -rf` / `cp -R` replacement, testing RC and CI `Debug` builds with `-t2dbg`, migrating from `1.0.x` or `SpoofVMM.kext`, [recovering an unbootable Mac](docs/KEXT_SWAP.md#5-recovering-an-unbootable-mac) (for example `ignite() returned 80` after Safari 27.2 on `1.1.8`), rolling back, and [clearing a wedged T2 Secure Enclave (`AppleKeyStore: sks timeout strike`)](docs/KEXT_SWAP.md#recovering-from-applekeystore-sks-timeout-strike) via native macOS Recovery restart.
 
-   ```sh
-   cd ~/Downloads
-   grep 'T2TahoeFixup-.*-Release\.zip' SHA256SUMS.txt | shasum -a 256 -c -
-   mkdir -p t2fixup-update
-   unzip -q T2TahoeFixup-<version>-Release.zip -d t2fixup-update
-   ```
-
-   If you downloaded a GitHub Actions PR/CI artifact instead of a Release asset, unzip the outer artifact archive first, then unzip the inner `T2TahoeFixup-...-Release.zip` to extract `T2TahoeFixup.kext`.
-
-2. **Identify and mount the EFI partition (ESP) you boot OpenCore from:**
-   Run `diskutil list` and locate the `EFI` partition (`diskXs1`) on the disk OpenCore actually loads from (internal SSD vs. external USB/SSD):
-
-   ```sh
-   diskutil list
-   sudo diskutil mount /dev/diskXs1
-   ```
-
-   Confirm `/Volumes/EFI/EFI/OC/Kexts/T2TahoeFixup.kext` is present (if another ESP is already mounted, check `mount | grep EFI` for `/Volumes/EFI 1`).
-
-3. **Back up the old bundle outside `EFI/OC/Kexts/` and replace it cleanly:**
-   Remove the old `.kext` directory before copying the new one rather than merging folders in Finder, and do not leave a renamed backup `.kext` inside `EFI/OC/Kexts/`.
-
-   ```sh
-   cp -R /Volumes/EFI/EFI/OC/Kexts/T2TahoeFixup.kext ~/Desktop/T2TahoeFixup-backup.kext
-   rm -rf /Volumes/EFI/EFI/OC/Kexts/T2TahoeFixup.kext
-   cp -R ~/Downloads/t2fixup-update/T2TahoeFixup.kext /Volumes/EFI/EFI/OC/Kexts/
-   ```
-
-   No `config.plist` edits are needed when updating `T2TahoeFixup.kext` across `1.1.x` and `1.2.x` releases: `BundlePath` (`T2TahoeFixup.kext`), `PlistPath` (`Contents/Info.plist`), and `ExecutablePath` (`Contents/MacOS/T2TahoeFixup`) are unchanged. If your EFI also bundles the companion Wi-Fi kexts (`T2WLANInjector.kext` and `T2WLANHashstore.kext`), update them with the same `rm -rf` and `cp -R` pattern.
-
-4. **Verify the version on disk and unmount the EFI partition:**
-
-   ```sh
-   plutil -extract CFBundleVersion raw /Volumes/EFI/EFI/OC/Kexts/T2TahoeFixup.kext/Contents/Info.plist
-   diskutil unmount /Volumes/EFI
-   ```
-
-5. **Reboot through OpenCore and confirm the loaded version:**
-
-   ```sh
-   kmutil showloaded --list-only --bundle-identifier org.t2tahoefixup.T2TahoeFixup
-   ```
-
-**Recovering a Mac that currently panics on boot:** If macOS Tahoe cannot boot (for example, `ignite() returned 80` after Safari 27.2 on `1.1.8`), run the same steps from a second macOS volume (such as Sequoia/Sonoma), from another Mac if OpenCore lives on an external drive, or from macOS Recovery Terminal (`diskutil mount /dev/diskXs1` without `sudo`).
-
-**Recovering from `AppleKeyStore: sks timeout strike` after an unclean shutdown:** If a T2 Mac powers off uncleanly (forced power-off, freeze, kernel panic, or empty battery), the T2 Secure Enclave can stay wedged and the next Tahoe boot may panic with `sks timeout strike`. Simply boot **native macOS Recovery** (`Command+R`, without OpenCore) and choose **Apple menu -> Restart** — you do **not** need to run `nvram -c` or reset NVRAM (`Option+Command+P+R`), so Wi-Fi, audio, and boot preferences remain intact ([BridgePatcher #1096](https://github.com/bridgepatcher/BridgePatcher/issues/1096)). OpenCore's own **Reset NVRAM** and **Shut Down** entries do not clear this wedged state; only fall back to `nvram -c` in Recovery Terminal if booting native Recovery and restarting does not clear it.
+For first-time manual OpenCore configuration, see [docs/INSTALL.md](docs/INSTALL.md).
 
 ## Boot Arguments
 
@@ -112,6 +73,8 @@ For the five dropped T2 models whose Broadcom PCI IDs and firmware were removed 
 
 - `T2WLANInjector.kext`: Codeless `Info.plist` injector restoring `pci14e4,43dc` and `pci14e4,4488` matching on stock `AppleBCMWLANBusInterfacePCIeMac.kext`.
 - `T2WLANHashstore.kext`: Clean-room `IOImageLoaderHashstore` subclass preserving Apple's SHA-256 verification on `/usr/local/share/firmware/wifi/` without redistributing proprietary firmware binaries. `wifi/T2WLANHashstore/hashstore_table.inc` currently includes the verified `C-4355__s-C1` SHA-256 manifests for macOS 12 Monterey `9.30.464.0.32.5.67` (`wifi/manifests/c-4355-s-c1.json`) and macOS 14 Sonoma `9.30.503.0.32.5.87` (`14.6.1` `23G93` / `14.8.3` `23J220` / `14.8.9` `23J631`, `wifi/manifests/c-4355-s-c1-sonoma-14.6.1.json`), plus the macOS 15 Sequoia `15.7.7` (`24G720`) `C-4377__s-B3` manifest (`wifi/manifests/c-4377-s-b3.json`) covering `fiji`, `formosa`, and `tahiti`; regenerate from local Monterey/Sonoma/Sequoia `C-4355__s-*` and `C-4377__s-*` firmware directories or one or more verified JSON digest manifests (repeatable `--from-json` / `--firmware-dir`, automatically partitioned across up to four non-overlapping `IOImageLoaderHashstore` personality sets when multiple OS builds ship different hashes for the same path) using `wifi/scripts/generate_hashstore_table.py`.
+
+See [docs/WIFI.md](docs/WIFI.md) for full `config.plist` entries, donor firmware staging, verification, and custom hashstore rebuild instructions.
 
 ## Building
 
