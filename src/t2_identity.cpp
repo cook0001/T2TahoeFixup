@@ -42,11 +42,12 @@ constexpr int32_t kPolicyGateAllowed = 1;
 constexpr int32_t kPolicyGateBlocked = 2;
 
 sysctl_oid *hwModelOid = nullptr;
+sysctl_oid *hwProductOid = nullptr;
 sysctl_oid *hwTargetOid = nullptr;
 
 t_sysctlHandler orgVmmPresentHandler = nullptr;
-t_sysctlHandler orgHwGenericHandler = nullptr;
 t_sysctlHandler orgHwModelHandler = nullptr;
+t_sysctlHandler orgHwProductHandler = nullptr;
 t_sysctlHandler orgHwTargetHandler = nullptr;
 t_copyPropertyWithGUIDAndName orgCopyPropertyWithGUIDAndName = nullptr;
 t_efiNvramCopyProperty orgEfiNvramCopyProperty = nullptr;
@@ -78,11 +79,13 @@ void updateRegistryPath(const char *path, OSData *bridgeData, OSData *boardData,
 	if (!entry)
 		return;
 
-	if (entry->setProperty("bridge-model", bridgeData))
-		++bridgeSwaps;
-	if (entry->setProperty("BridgeOSHardwareModel", bridgeData))
-		++bridgeSwaps;
-	if (state.spoofBoardId && entry->setProperty("board-id", boardData))
+	if (bridgeData) {
+		if (entry->setProperty("bridge-model", bridgeData))
+			++bridgeSwaps;
+		if (entry->setProperty("BridgeOSHardwareModel", bridgeData))
+			++bridgeSwaps;
+	}
+	if (boardData && entry->setProperty("board-id", boardData))
 		++boardSwaps;
 	entry->release();
 }
@@ -96,29 +99,32 @@ void applyPropertyPreservingType(IORegistryEntry *entry, const char *key, OSData
 }
 
 void applyIOServiceProperties(IORegistryEntry *entry) {
-	if (!entry || state.isDormant)
+	if (!entry || state.isDormant || (!state.spoofBridgeModel && !state.spoofBoardId))
 		return;
 
-	OSString *bridgeStr = OSString::withCString(state.activeBridgeModel);
-	OSData *bridgeData = OSData::withBytes(state.activeBridgeModel,
-	                                       static_cast<unsigned int>(strlen(state.activeBridgeModel) + 1));
-	OSString *boardStr = OSString::withCString(state.activeBoardId);
-	OSData *boardData = OSData::withBytes(state.activeBoardId,
-	                                     static_cast<unsigned int>(strlen(state.activeBoardId) + 1));
-
-	if (bridgeStr && bridgeData && boardStr && boardData) {
-		applyPropertyPreservingType(entry, "bridge-model", bridgeData, bridgeStr);
-		applyPropertyPreservingType(entry, "BridgeOSHardwareModel", bridgeData, bridgeStr);
-		applyPropertyPreservingType(entry, "target-type", bridgeData, bridgeStr);
-		if (state.spoofBoardId && entry->getProperty("board-id") != nullptr)
-			applyPropertyPreservingType(entry, "board-id", boardData, boardStr);
-		entry->setProperty("DeviceClass", bridgeStr);
+	if (state.spoofBridgeModel) {
+		OSString *bridgeStr = OSString::withCString(state.activeBridgeModel);
+		OSData *bridgeData = OSData::withBytes(state.activeBridgeModel,
+		                                       static_cast<unsigned int>(strlen(state.activeBridgeModel) + 1));
+		if (bridgeStr && bridgeData) {
+			applyPropertyPreservingType(entry, "bridge-model", bridgeData, bridgeStr);
+			applyPropertyPreservingType(entry, "BridgeOSHardwareModel", bridgeData, bridgeStr);
+			applyPropertyPreservingType(entry, "target-type", bridgeData, bridgeStr);
+			entry->setProperty("DeviceClass", bridgeStr);
+		}
+		if (bridgeStr) bridgeStr->release();
+		if (bridgeData) bridgeData->release();
 	}
 
-	if (bridgeStr) bridgeStr->release();
-	if (bridgeData) bridgeData->release();
-	if (boardStr) boardStr->release();
-	if (boardData) boardData->release();
+	if (state.spoofBoardId && entry->getProperty("board-id") != nullptr) {
+		OSString *boardStr = OSString::withCString(state.activeBoardId);
+		OSData *boardData = OSData::withBytes(state.activeBoardId,
+		                                     static_cast<unsigned int>(strlen(state.activeBoardId) + 1));
+		if (boardStr && boardData)
+			applyPropertyPreservingType(entry, "board-id", boardData, boardStr);
+		if (boardStr) boardStr->release();
+		if (boardData) boardData->release();
+	}
 }
 
 bool isTargetServiceName(const char *s, bool includePlatformExpert) {
@@ -205,7 +211,16 @@ bool getCallerProcessName(sysctl_req *req, char *buf, size_t size) {
 		return false;
 
 	buf[0] = '\0';
-	proc_name(proc_pid(req->p), buf, static_cast<int>(size));
+	// proc_selfname() reads the 32-char p->p_name needed to distinguish reverse-DNS
+	// XPC helpers such as com.apple.MobileSoftwareUpdate.UpdateBrainService from
+	// unrelated com.apple.Mobile* daemons, whereas proc_name() truncates to 16-char p_comm.
+	int pid = proc_pid(req->p);
+	if (pid == proc_selfpid()) {
+		proc_selfname(buf, static_cast<int>(size));
+	} else {
+		proc_name(pid, buf, static_cast<int>(size));
+	}
+	buf[size - 1] = '\0';
 	return buf[0] != '\0';
 }
 
@@ -238,32 +253,42 @@ int sysctlVmmPresent(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysct
 
 int respondInstallerSysctlString(struct sysctl_oid *oidp, void *arg1, int arg2,
                                  struct sysctl_req *req, t_sysctlHandler fallback) {
+	if (!oidp || (oidp != hwModelOid && oidp != hwProductOid && oidp != hwTargetOid) || state.isDormant)
+		return fallback ? fallback(oidp, arg1, arg2, req) : (req && req->newptr != 0 ? EPERM : EINVAL);
+
 	if (req && req->newptr != 0)
 		return fallback ? fallback(oidp, arg1, arg2, req) : EPERM;
 
+	if (!req || !req->p)
+		return fallback ? fallback(oidp, arg1, arg2, req) : EINVAL;
+
+	int pid = proc_pid(req->p);
 	char procName[64] {};
-	if (isCallerInstaller(req, procName, sizeof(procName))) {
-		const char *reply = nullptr;
-		if (oidp == hwModelOid) {
-			reply = kDefaultSpoofModel;
-			SYSLOG_COND(state.isDebug, "t2fixup", "hw.model (%s) -> returning %s", procName, reply);
-		} else if (oidp == hwTargetOid) {
-			reply = state.activeBridgeModel;
-			SYSLOG_COND(state.isDebug, "t2fixup", "hw.target (%s) -> returning %s", procName, reply);
-		}
-		if (reply)
+	getCallerProcessName(req, procName, sizeof(procName));
+
+	if (oidp == hwModelOid || oidp == hwProductOid) {
+		if (isHwModelSysctlProcess(procName)) {
+			const char *reply = state.activeModel;
+			SYSLOG_COND(state.isDebug, "t2fixup", "%s (%s) -> returning %s",
+			            oidp == hwProductOid ? "hw.product" : "hw.model", procName, reply);
 			return SYSCTL_OUT(req, reply, strlen(reply) + 1);
+		}
+	} else if (isHwTargetSysctlCaller(pid, procName)) {
+		const char *reply = state.activeBridgeModel;
+		SYSLOG_COND(state.isDebug, "t2fixup", "hw.target (%s, pid=%d) -> returning %s",
+		            procName[0] != '\0' ? procName : "unknown", pid, reply);
+		return SYSCTL_OUT(req, reply, strlen(reply) + 1);
 	}
 
 	return fallback ? fallback(oidp, arg1, arg2, req) : EINVAL;
 }
 
-int sysctlHwGeneric(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req) {
-	return respondInstallerSysctlString(oidp, arg1, arg2, req, orgHwGenericHandler);
-}
-
 int sysctlHwModel(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req) {
 	return respondInstallerSysctlString(oidp, arg1, arg2, req, orgHwModelHandler);
+}
+
+int sysctlHwProduct(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req) {
+	return respondInstallerSysctlString(oidp, arg1, arg2, req, orgHwProductHandler);
 }
 
 int sysctlHwTarget(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req) {
@@ -647,11 +672,20 @@ void injectDeviceTreeProperties() {
 	if (state.isDormant || !gIODTPlane)
 		return;
 
-	OSData *bridgeData = OSData::withBytes(state.activeBridgeModel,
-	                                       static_cast<unsigned int>(strlen(state.activeBridgeModel) + 1));
-	OSData *boardData = OSData::withBytes(state.activeBoardId,
-	                                     static_cast<unsigned int>(strlen(state.activeBoardId) + 1));
-	if (!bridgeData || !boardData) {
+	if (!state.spoofBridgeModel && !state.spoofBoardId) {
+		SYSLOG("t2fixup", "Preserving native IODeviceTree bridge-model and board-id (opt in via -t2spoofbridge / -t2spoofboard)");
+		return;
+	}
+
+	OSData *bridgeData = state.spoofBridgeModel
+	                         ? OSData::withBytes(state.activeBridgeModel,
+	                                             static_cast<unsigned int>(strlen(state.activeBridgeModel) + 1))
+	                         : nullptr;
+	OSData *boardData = state.spoofBoardId
+	                        ? OSData::withBytes(state.activeBoardId,
+	                                            static_cast<unsigned int>(strlen(state.activeBoardId) + 1))
+	                        : nullptr;
+	if ((state.spoofBridgeModel && !bridgeData) || (state.spoofBoardId && !boardData)) {
 		SYSLOG("t2fixup", "Failed to allocate OSData for DeviceTree injection");
 		if (bridgeData) bridgeData->release();
 		if (boardData) boardData->release();
@@ -662,11 +696,13 @@ void injectDeviceTreeProperties() {
 	unsigned int bridgeSwaps = 0;
 
 	if (IORegistryEntry *root = IORegistryEntry::getRegistryRoot()) {
-		if (root->setProperty("bridge-model", bridgeData))
-			++bridgeSwaps;
-		if (root->setProperty("BridgeOSHardwareModel", bridgeData))
-			++bridgeSwaps;
-		if (state.spoofBoardId && root->setProperty("board-id", boardData))
+		if (bridgeData) {
+			if (root->setProperty("bridge-model", bridgeData))
+				++bridgeSwaps;
+			if (root->setProperty("BridgeOSHardwareModel", bridgeData))
+				++bridgeSwaps;
+		}
+		if (boardData && root->setProperty("board-id", boardData))
 			++boardSwaps;
 	}
 
@@ -685,19 +721,21 @@ void injectDeviceTreeProperties() {
 				continue;
 
 			bool hasBridgeModel = entry->getProperty("bridge-model") != nullptr;
-			if (hasBridgeModel) {
-				if (entry->setProperty("bridge-model", bridgeData))
-					++bridgeSwaps;
-				if (entry->setProperty("BridgeOSHardwareModel", bridgeData))
-					++bridgeSwaps;
-			} else if (entry->getProperty("BridgeOSHardwareModel") != nullptr) {
-				if (entry->setProperty("BridgeOSHardwareModel", bridgeData))
-					++bridgeSwaps;
+			if (bridgeData) {
+				if (hasBridgeModel) {
+					if (entry->setProperty("bridge-model", bridgeData))
+						++bridgeSwaps;
+					if (entry->setProperty("BridgeOSHardwareModel", bridgeData))
+						++bridgeSwaps;
+				} else if (entry->getProperty("BridgeOSHardwareModel") != nullptr) {
+					if (entry->setProperty("BridgeOSHardwareModel", bridgeData))
+						++bridgeSwaps;
+				}
 			}
 			if (entry->getProperty("board-id") != nullptr) {
-				if (state.spoofBoardId && entry->setProperty("board-id", boardData))
+				if (boardData && entry->setProperty("board-id", boardData))
 					++boardSwaps;
-				if (!hasBridgeModel && entry->setProperty("bridge-model", bridgeData))
+				if (bridgeData && !hasBridgeModel && entry->setProperty("bridge-model", bridgeData))
 					++bridgeSwaps;
 			}
 		}
@@ -710,13 +748,18 @@ void injectDeviceTreeProperties() {
 	SYSLOG("t2fixup", "DeviceTree updated: boardSwap=%u bridgeSwap=%u (board=%s, bridge=%s)",
 	       boardSwaps, bridgeSwaps, state.activeBoardId, state.activeBridgeModel);
 
-	bridgeData->release();
-	boardData->release();
+	if (bridgeData) bridgeData->release();
+	if (boardData) boardData->release();
 }
 
 void injectIOServiceProperties() {
 	if (state.isDormant || !gIOServicePlane)
 		return;
+
+	if (!state.spoofBridgeModel && !state.spoofBoardId) {
+		SYSLOG_COND(state.isDebug, "t2fixup", "Preserving native IOService bridge-model and board-id");
+		return;
+	}
 
 	unsigned int updated = 0;
 	if (IORegistryIterator *iter = IORegistryIterator::iterateOver(gIOServicePlane, kIORegistryIterateRecursively)) {
@@ -731,11 +774,15 @@ void injectIOServiceProperties() {
 				continue;
 			}
 
-			bool hasBridgeProp = entry->getProperty("bridge-model") != nullptr ||
-			                     entry->getProperty("BridgeOSHardwareModel") != nullptr ||
-			                     entry->getProperty("target-type") != nullptr;
+			bool hasBridgeProp = state.spoofBridgeModel &&
+			                     (entry->getProperty("bridge-model") != nullptr ||
+			                      entry->getProperty("BridgeOSHardwareModel") != nullptr ||
+			                      entry->getProperty("target-type") != nullptr);
+			bool hasBoardProp = state.spoofBoardId && entry->getProperty("board-id") != nullptr;
+			bool isTargetService = state.spoofBridgeModel &&
+			                       (isTargetServiceName(className, true) || isTargetServiceName(entryName, false));
 
-			if (hasBridgeProp || isTargetServiceName(className, true) || isTargetServiceName(entryName, false)) {
+			if (hasBridgeProp || hasBoardProp || isTargetService) {
 				applyIOServiceProperties(entry);
 				++updated;
 			}
@@ -746,8 +793,10 @@ void injectIOServiceProperties() {
 	SYSLOG("t2fixup", "IOService plane updated: %u services configured (bridge=%s, board=%s)",
 	       updated, state.activeBridgeModel, state.activeBoardId);
 
-	notifyHost = registerPublishMatch("AppleEmbeddedOSSupportHost");
-	notifyACM = registerPublishMatch("AppleCredentialManager");
+	if (state.spoofBridgeModel) {
+		notifyHost = registerPublishMatch("AppleEmbeddedOSSupportHost");
+		notifyACM = registerPublishMatch("AppleCredentialManager");
+	}
 }
 
 bool installSysctlHooks(KernelPatcher &patcher) {
@@ -767,36 +816,58 @@ bool installSysctlHooks(KernelPatcher &patcher) {
 	SYSLOG("t2fixup", "Hooked kern.hv_vmm_present successfully");
 
 	hwModelOid = findSysctlOid(patcher, "hw", "model");
+	hwProductOid = findSysctlOid(patcher, "hw", "product");
 	hwTargetOid = findSysctlOid(patcher, "hw", "target");
 
-	if (!hwModelOid || !hwModelOid->oid_handler) {
-		SYSLOG("t2fixup", "hw.model OID unavailable; skipping model spoof");
-		return true;
-	}
-
-	t_sysctlHandler modelHandler = hwModelOid->oid_handler;
+	t_sysctlHandler modelHandler = hwModelOid ? hwModelOid->oid_handler : nullptr;
+	t_sysctlHandler productHandler = hwProductOid ? hwProductOid->oid_handler : nullptr;
 	t_sysctlHandler targetHandler = hwTargetOid ? hwTargetOid->oid_handler : nullptr;
 
-	if (modelHandler == targetHandler) {
-		orgHwGenericHandler = routeSysctlHandler(patcher, modelHandler, sysctlHwGeneric);
-		if (!orgHwGenericHandler) {
-			SYSLOG("t2fixup", "Failed to hook shared sysctl handler for hw.model/hw.target");
-			return true;
-		}
-		SYSLOG("t2fixup", "Hooked shared sysctl handler for hw.model and hw.target");
+	if (!modelHandler && !productHandler && !targetHandler) {
+		SYSLOG("t2fixup", "hw.model/hw.product/hw.target OIDs unavailable; skipping model spoof");
 		return true;
 	}
 
-	orgHwModelHandler = routeSysctlHandler(patcher, modelHandler, sysctlHwModel);
-	if (!orgHwModelHandler)
-		SYSLOG("t2fixup", "Failed to hook hw.model sysctl handler");
-	if (targetHandler) {
-		orgHwTargetHandler = routeSysctlHandler(patcher, targetHandler, sysctlHwTarget);
-		if (!orgHwTargetHandler)
-			SYSLOG("t2fixup", "Failed to hook hw.target sysctl handler");
+	// Route each distinct kernel handler at most once; on XNU, hw.model, hw.product,
+	// and hw.target all share sysctl_hw_generic.
+	bool modelActive = false;
+	if (modelHandler) {
+		orgHwModelHandler = routeSysctlHandler(patcher, modelHandler, sysctlHwModel);
+		modelActive = (orgHwModelHandler != nullptr);
+		if (!modelActive)
+			SYSLOG("t2fixup", "Failed to hook hw.model sysctl handler");
 	}
 
-	SYSLOG("t2fixup", "Hooked sysctl hw.model (target=%s)", targetHandler ? "active" : "absent");
+	bool productActive = false;
+	if (productHandler) {
+		if (productHandler == modelHandler) {
+			productActive = modelActive;
+		} else {
+			orgHwProductHandler = routeSysctlHandler(patcher, productHandler, sysctlHwProduct);
+			productActive = (orgHwProductHandler != nullptr);
+			if (!productActive)
+				SYSLOG("t2fixup", "Failed to hook hw.product sysctl handler");
+		}
+	}
+
+	bool targetActive = false;
+	if (targetHandler) {
+		if (targetHandler == modelHandler) {
+			targetActive = modelActive;
+		} else if (targetHandler == productHandler) {
+			targetActive = productActive;
+		} else {
+			orgHwTargetHandler = routeSysctlHandler(patcher, targetHandler, sysctlHwTarget);
+			targetActive = (orgHwTargetHandler != nullptr);
+			if (!targetActive)
+				SYSLOG("t2fixup", "Failed to hook hw.target sysctl handler");
+		}
+	}
+
+	SYSLOG("t2fixup", "Hooked sysctl handlers (hw.model=%s, hw.product=%s, hw.target=%s)",
+	       modelActive ? "active" : "inactive",
+	       productActive ? "active" : "inactive",
+	       targetActive ? "active" : "inactive");
 	return true;
 }
 

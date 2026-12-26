@@ -160,8 +160,8 @@ void recordCachedPatched(const char *normPath, uint64_t fileSize, int64_t mtimeS
 }
 
 bool isCurrentThreadManifestBuilder() {
-	thread_t self = current_thread();
-	return self && __atomic_load_n(&sManifestBuilderThread, __ATOMIC_ACQUIRE) == self;
+	thread_t builder = __atomic_load_n(&sManifestBuilderThread, __ATOMIC_ACQUIRE);
+	return builder != nullptr && builder == current_thread();
 }
 
 class ManifestLockGuard {
@@ -233,38 +233,9 @@ bool replaceSpan(const char *path, size_t pathLen, size_t matchOff, size_t match
 	return true;
 }
 
-bool isManifestCandidatePath(const char *path) {
-	static constexpr const char *kExcluded[] = {
-		"USBCUpdater", "UpdateBundle", "AssetData", ".bom", "Config.plist", "Locked Files"
-	};
-	for (const char *ex : kExcluded) {
-		if (strstr(path, ex) != nullptr)
-			return false;
-	}
-
-	// Exclude raw trustcache payloads, but allow per-model trustcache .im4m manifests
-	// (e.g. BaseSystem.dmg.x86.trustcache.<model>.im4m).
-	if (strstr(path, "trustcache") != nullptr && strstr(path, ".im4m") == nullptr)
+bool shouldAliasManifest(const char *path, size_t pathLen, char *outPath, size_t outSize) {
+	if (!path || pathLen == 0 || !outPath || outSize == 0)
 		return false;
-
-	static constexpr const char *kIncluded[] = {
-		"root_hash", "RootHash", ".im4m", "mtree", "manifest", "Manifest"
-	};
-	for (const char *inc : kIncluded) {
-		if (strstr(path, inc) != nullptr)
-			return true;
-	}
-	return false;
-}
-
-bool shouldAliasManifest(const char *path, char *outPath, size_t outSize) {
-	if (!path || !outPath || outSize == 0)
-		return false;
-
-	if (!isManifestCandidatePath(path))
-		return false;
-
-	size_t pathLen = strlen(path);
 
 	for (size_t i = 0; kDroppedBoardIds[i] != nullptr; ++i) {
 		size_t tokLen = strlen(kDroppedBoardIds[i]);
@@ -644,9 +615,10 @@ int callNameiWithPath(void *rawNdp, const char *redirectPath) {
 	return rc;
 }
 
-__attribute__((noinline)) int nameiAliasedPath(void *rawNdp, const char *pathBuf, bool *didHandle) {
-	char aliasBuf[kVfsPathMax] {};
-	if (shouldAliasManifest(pathBuf, aliasBuf, sizeof(aliasBuf))) {
+__attribute__((noinline)) int nameiAliasedPath(void *rawNdp, const char *pathBuf, size_t pathLen, bool *didHandle) {
+	char aliasBuf[kVfsPathMax];
+	aliasBuf[0] = '\0';
+	if (shouldAliasManifest(pathBuf, pathLen, aliasBuf, sizeof(aliasBuf))) {
 		SYSLOG_COND(state.isDebug, "t2fixup", "namei: aliased manifest %s -> %s", pathBuf, aliasBuf);
 		*didHandle = true;
 		return callNameiWithPath(rawNdp, aliasBuf);
@@ -655,7 +627,8 @@ __attribute__((noinline)) int nameiAliasedPath(void *rawNdp, const char *pathBuf
 }
 
 __attribute__((noinline)) int nameiRedirectWifiFirmware(void *rawNdp, const char *pathBuf, bool *didHandle) {
-	char redirectBuf[kVfsPathMax] {};
+	char redirectBuf[kVfsPathMax];
+	redirectBuf[0] = '\0';
 	if (shouldRedirectWifiFirmwarePath(pathBuf, redirectBuf, sizeof(redirectBuf))) {
 		SYSLOG_COND(state.isDebug, "t2fixup", "namei: redirected wifi firmware %s -> %s", pathBuf, redirectBuf);
 		*didHandle = true;
@@ -667,7 +640,8 @@ __attribute__((noinline)) int nameiRedirectWifiFirmware(void *rawNdp, const char
 // Isolated stack frame so normal pass-through namei() calls pop pathBuf before orgNamei runs.
 __attribute__((noinline)) int handleNameiIntercept(void *rawNdp, bool *didHandle) {
 	auto *ndp = static_cast<T2NameiData *>(rawNdp);
-	char pathBuf[kVfsPathMax] {};
+	char pathBuf[kVfsPathMax];
+	pathBuf[0] = '\0';
 	size_t copied = 0;
 	int copyErr = 0;
 	if (ndp->ni_segflg == UIO_USERSPACE || ndp->ni_segflg == UIO_USERSPACE32 || ndp->ni_segflg == UIO_USERSPACE64) {
@@ -675,14 +649,17 @@ __attribute__((noinline)) int handleNameiIntercept(void *rawNdp, bool *didHandle
 	} else {
 		copyErr = copystr(reinterpret_cast<const void *>(ndp->ni_dirp), pathBuf, sizeof(pathBuf), &copied);
 	}
-	if (copyErr != 0 || pathBuf[0] == '\0')
+	if (copyErr != 0 || copied <= 1 || copied > sizeof(pathBuf) || pathBuf[0] == '\0')
 		return 0;
 
-	bool isWifiFwPath = state.isDroppedWifiModel && isWifiFirmwareRedirectCandidate(pathBuf);
-	if (isWifiFwPath) {
-		if (!isReadOnlyManifestNameiOp(ndp->cn_nameiop, ndp->ni_op))
-			return 0;
+	size_t pathLen = copied - 1;
+	pathBuf[pathLen] = '\0';
 
+	VfsNameiPathKind kind = classifyVfsNameiPath(pathBuf, pathLen, state.isDroppedWifiModel);
+	if (kind == VfsNameiPathKind::None)
+		return 0;
+
+	if (kind == VfsNameiPathKind::WifiFirmware) {
 		char procName[64] {};
 		proc_selfname(procName, sizeof(procName));
 		procName[sizeof(procName) - 1] = '\0';
@@ -692,18 +669,17 @@ __attribute__((noinline)) int handleNameiIntercept(void *rawNdp, bool *didHandle
 		return nameiRedirectWifiFirmware(rawNdp, pathBuf, didHandle);
 	}
 
-	bool isManifestPath = strstr(pathBuf, "BuildManifest.plist") != nullptr;
-	if (!isManifestPath && !isManifestCandidatePath(pathBuf))
+	if (isShadowManifestPath(pathBuf))
 		return 0;
 
-	if (isShadowManifestPath(pathBuf))
+	if (kind == VfsNameiPathKind::ManifestCandidate && !hasManifestAliasToken(pathBuf, pathLen))
 		return 0;
 
 	char procName[64] {};
 	proc_selfname(procName, sizeof(procName));
 	procName[sizeof(procName) - 1] = '\0';
 
-	if (isManifestPath) {
+	if (kind == VfsNameiPathKind::BuildManifest) {
 		if (!isBuildManifestPatchProcess(procName))
 			return 0;
 
@@ -722,7 +698,7 @@ __attribute__((noinline)) int handleNameiIntercept(void *rawNdp, bool *didHandle
 	if (!isVfsManifestAliasProcess(procName))
 		return 0;
 
-	return nameiAliasedPath(rawNdp, pathBuf, didHandle);
+	return nameiAliasedPath(rawNdp, pathBuf, pathLen, didHandle);
 }
 
 int hookNamei(void *rawNdp) {

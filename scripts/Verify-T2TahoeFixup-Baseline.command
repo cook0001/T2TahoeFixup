@@ -149,12 +149,18 @@ extract_ioreg_prop() {
   local dump="$1"
   local prop="$2"
   print -r -- "$dump" | awk -v key="\"$prop\"" '
-    !found && index($0, key) > 0 {
+    !found {
       line = $0
-      sub(/^.*= */, "", line)
-      gsub(/^[<"]+|[>"]+$/, "", line)
-      print line
-      found = 1
+      sub(/^[[:space:]|]+/, "", line)
+      if (substr(line, 1, length(key)) == key) {
+        rest = substr(line, length(key) + 1)
+        if (rest ~ /^[[:space:]]*=/) {
+          sub(/^[[:space:]]*=[[:space:]]*/, "", rest)
+          gsub(/^[<"]+|[>"]+$/, "", rest)
+          print rest
+          found = 1
+        }
+      }
     }
   '
 }
@@ -198,6 +204,7 @@ MACOS_BUILD="$(sw_vers -buildVersion 2>/dev/null || print -rn -- "unknown")"
 DARWIN_RELEASE="$(uname -r 2>/dev/null || print -rn -- "0.0.0")"
 DARWIN_MAJOR="${DARWIN_RELEASE%%.*}"
 HW_MODEL="$(sysctl -n hw.model 2>/dev/null || print -rn -- "unknown")"
+HW_TARGET="$(sysctl -n hw.target 2>/dev/null || print -rn -- "")"
 HV_VMM_PRESENT="$(sysctl -n kern.hv_vmm_present 2>/dev/null || print -rn -- "unknown")"
 
 IODT_ROOT="$(ioreg -p IODeviceTree -d 2 -r -n / 2>/dev/null || true)"
@@ -226,6 +233,7 @@ HAS_T2_FORCE=0
 HAS_T2_ACM_FALLBACK=0
 HAS_T2_NO_ACM=0
 HAS_T2_SPOOF_BOARD=0
+HAS_T2_SPOOF_BRIDGE=0
 HAS_T2_NO_APBOARD=0
 HAS_T2_NO_VFS=0
 for tok in ${(z)BOOT_ARGS_RAW}; do
@@ -236,6 +244,7 @@ for tok in ${(z)BOOT_ARGS_RAW}; do
     -t2acmfallback) HAS_T2_ACM_FALLBACK=1; FILTERED_ARGS+=("$tok") ;;
     -t2noacmfix) HAS_T2_NO_ACM=1; FILTERED_ARGS+=("$tok") ;;
     -t2spoofboard) HAS_T2_SPOOF_BOARD=1; FILTERED_ARGS+=("$tok") ;;
+    -t2spoofbridge) HAS_T2_SPOOF_BRIDGE=1; FILTERED_ARGS+=("$tok") ;;
     -t2noapboardfix) HAS_T2_NO_APBOARD=1; FILTERED_ARGS+=("$tok") ;;
     -t2novfs) HAS_T2_NO_VFS=1; FILTERED_ARGS+=("$tok") ;;
     -t2*|t2tahoe-*|-lilu*|lilucpu=*|-v|keepsyms=*|debug=*|amfi=*|ipc_control_port_options=*)
@@ -274,10 +283,47 @@ T2_VER="$(print -r -- "$KEXT_LIST" | awk '!found && /org\.t2tahoefixup\.T2TahoeF
 [[ -z "$LILU_VER" ]] && LILU_VER="not_loaded"
 [[ -z "$T2_VER" ]] && T2_VER="not_loaded"
 
+# Strip `log show --style compact` banner/header lines so zero matches yield empty output.
+filter_log_show_output() {
+  local raw="$1"
+  [[ -z "$raw" ]] && return 0
+  print -r -- "$raw" | grep -Ev '^(Filtering the log data using |Skipping info and debug messages|Timestamp[[:space:]]+Ty[[:space:]]+Process|$)' || true
+}
+
+format_epoch_local() {
+  local sec="$1"
+  if zmodload zsh/datetime 2>/dev/null; then
+    strftime "%Y-%m-%d %H:%M:%S" "$sec"
+    return 0
+  fi
+  date -r "$sec" "+%Y-%m-%d %H:%M:%S" 2>/dev/null || date -d "@$sec" "+%Y-%m-%d %H:%M:%S" 2>/dev/null || true
+}
+
+# Read-only runtime status published by T2TahoeFixup on IOResources (in-memory only).
+IORESOURCES_DUMP="$(ioreg -n IOResources -r -d 1 2>/dev/null || true)"
+T2_STATUS="$(extract_ioreg_prop "$IORESOURCES_DUMP" "org.t2tahoefixup.status")"
+
 # Kext syslog entries from recent boot. Use `command log` so zsh does not invoke its `log` builtin.
 T2_LOGS=""
 if command -v log >/dev/null 2>&1; then
-  T2_LOGS="$(command log show --last 2h --style compact --predicate 'eventMessage CONTAINS "t2fixup"' 2>/dev/null || true)"
+  T2_LOGS="$(filter_log_show_output "$(command log show --last 2h --style compact --predicate 'eventMessage CONTAINS "t2fixup"' 2>/dev/null || true)")"
+  if [[ -z "$T2_STATUS" ]] && { [[ -z "$T2_LOGS" ]] || ! print -r -- "$T2_LOGS" | grep -iqE "Kernel initialization complete|staying dormant|skipping all hooks"; }; then
+    BOOT_SEC="$(sysctl -n kern.boottime 2>/dev/null | awk -F'sec = |,' '{gsub(/[^0-9]/, "", $2); print $2}' || true)"
+    if [[ "$BOOT_SEC" =~ ^[0-9]+$ && "$BOOT_SEC" -gt 10 ]]; then
+      BOOT_START="$(format_epoch_local $((BOOT_SEC - 5)))"
+      BOOT_END="$(format_epoch_local $((BOOT_SEC + 180)))"
+      if [[ -n "$BOOT_START" && -n "$BOOT_END" ]]; then
+        BOOT_LOGS="$(filter_log_show_output "$(command log show --start "$BOOT_START" --end "$BOOT_END" --style compact --predicate 'processID == 0 AND eventMessage CONTAINS "t2fixup"' 2>/dev/null || true)")"
+        if [[ -n "$BOOT_LOGS" ]]; then
+          if [[ -n "$T2_LOGS" ]]; then
+            T2_LOGS="${BOOT_LOGS}"$'\n'"${T2_LOGS}"
+          else
+            T2_LOGS="$BOOT_LOGS"
+          fi
+        fi
+      fi
+    fi
+  fi
 fi
 
 # IOService presence probes for chassis drivers and hardware SEP.
@@ -289,12 +335,18 @@ has_ioservice_class() {
 }
 
 HAS_X86PP=0; has_ioservice_class "X86PlatformPlugin" && HAS_X86PP=1
-HAS_AGPM=0; has_ioservice_class "AppleGraphicsPowerManagement" && HAS_AGPM=1
+HAS_AGPM=0
+if has_ioservice_class "AGPMController" || has_ioservice_class "AGPM"; then
+  HAS_AGPM=1
+fi
 HAS_TOPCASE=0
 if has_ioservice_class "AppleTopCaseDriverV2" || has_ioservice_class "AppleTopCaseHIDEventDriver" || has_ioservice_class "AppleHIDKeyboardEventDriverV2"; then
   HAS_TOPCASE=1
 fi
-HAS_MUX=0; has_ioservice_class "AppleMuxControl2" && HAS_MUX=1
+HAS_MUX=0
+if has_ioservice_class "AppleMuxControl" || has_ioservice_class "AppleMuxControl2"; then
+  HAS_MUX=1
+fi
 HAS_ACM=0; has_ioservice_class "AppleCredentialManager" && HAS_ACM=1
 HAS_SEP=0
 if has_ioservice_class "AppleSEPManager" || has_ioservice_class "AppleSSE" || has_ioservice_class "AppleKeyStore"; then
@@ -352,12 +404,30 @@ fi
 # 4. Mode & hook health
 HOOK_FAILS="$(print -r -- "$T2_LOGS" | grep -E "Failed to hook|Failed to route|staying dormant to prevent" || true)"
 INIT_OK="$(print -r -- "$T2_LOGS" | grep -E "Kernel initialization complete" || true)"
-DORMANT_LOG="$(print -r -- "$T2_LOGS" | grep -E "staying dormant|skipping all hooks" || true)"
+DORMANT_LOG="$(print -r -- "$T2_LOGS" | grep -iE "staying dormant|skipping all hooks" || true)"
 
-if [[ -z "$T2_LOGS" ]]; then
-  record_check "mode_expected" "WARN" "No t2fixup log entries in last 2h (log buffer rolled or Recovery)"
-elif [[ -n "$HOOK_FAILS" ]]; then
+if [[ -n "$HOOK_FAILS" ]]; then
   record_check "mode_expected" "FAIL" "Hook error in logs: ${HOOK_FAILS%%$'\n'*}"
+elif [[ -n "$T2_STATUS" ]]; then
+  if [[ "$T2_STATUS" == failed:* ]]; then
+    record_check "mode_expected" "FAIL" "Kext reported runtime failure (IOResources: ${T2_STATUS})"
+  elif [[ "$HOST_CLASS" == "native_t2" && "$HAS_T2_FORCE" -eq 0 ]]; then
+    if [[ "$T2_STATUS" == dormant:* ]]; then
+      record_check "mode_expected" "PASS" "Dormant on native Tahoe T2 model (IOResources: ${T2_STATUS})"
+    else
+      record_check "mode_expected" "FAIL" "Expected dormancy on native Tahoe T2 without -t2tahoeforce (IOResources: ${T2_STATUS})"
+    fi
+  elif [[ "$HOST_CLASS" == "dropped_t2" && "$DARWIN_MAJOR" == "25" && "$HAS_T2_DORMANT" -eq 0 && "$HAS_T2_OFF" -eq 0 ]]; then
+    if [[ "$T2_STATUS" == "active" ]]; then
+      record_check "mode_expected" "PASS" "Active mode initialized cleanly (IOResources: active)"
+    else
+      record_check "mode_expected" "FAIL" "Expected active mode on dropped T2 Tahoe host (IOResources: ${T2_STATUS})"
+    fi
+  else
+    record_check "mode_expected" "PASS" "Kext state consistent with current host/boot-args (IOResources: ${T2_STATUS})"
+  fi
+elif [[ -z "$T2_LOGS" ]]; then
+  record_check "mode_expected" "WARN" "No t2fixup status property or log entries found for current boot (Release Lilu IOLog or rolled log buffer)"
 elif [[ "$HOST_CLASS" == "native_t2" && "$HAS_T2_FORCE" -eq 0 ]]; then
   if [[ -n "$DORMANT_LOG" && -z "$INIT_OK" ]]; then
     record_check "mode_expected" "PASS" "Dormant on native Tahoe T2 model"
@@ -386,7 +456,7 @@ if [[ "$HOST_CLASS" == "dropped_t2" ]]; then
       local_missing+=("TopCase")
     fi
     if is_dual_gpu_dropped_model "$DETECTED_MODEL" && [[ "$HAS_MUX" -eq 0 ]]; then
-      local_missing+=("AppleMuxControl2")
+      local_missing+=("AppleMuxControl")
     fi
     if [[ ${#local_missing[@]} -eq 0 ]]; then
       record_check "native_board_id" "PASS" "Native board-id ${BOARD_ID} preserved; chassis drivers attached"
@@ -398,6 +468,23 @@ if [[ "$HOST_CLASS" == "dropped_t2" ]]; then
   fi
 else
   record_check "native_board_id" "PASS" "board-id=${BOARD_ID:-unknown} (X86PP=${HAS_X86PP} AGPM=${HAS_AGPM})"
+fi
+
+# 5b. Native bridge-model & hw.target preservation
+if [[ "$HOST_CLASS" == "dropped_t2" ]]; then
+  if [[ "$HAS_T2_SPOOF_BRIDGE" -eq 1 ]]; then
+    record_check "native_bridge_model" "WARN" "-t2spoofbridge active (bridge-model=${BRIDGE_MODEL:-empty}, hw.target=${HW_TARGET:-empty})"
+  elif [[ -n "$BRIDGE_MODEL" && -z "$(model_from_dropped_bridge "$BRIDGE_MODEL")" ]]; then
+    record_check "native_bridge_model" "FAIL" "bridge-model is ${BRIDGE_MODEL} (expected native dropped bridge-model without -t2spoofbridge)"
+  elif [[ -n "$HW_TARGET" && -z "$(model_from_dropped_bridge "$HW_TARGET")" ]]; then
+    record_check "native_bridge_model" "FAIL" "hw.target is ${HW_TARGET} (expected native dropped target without -t2spoofbridge)"
+  elif [[ -n "$BRIDGE_MODEL" || -n "$HW_TARGET" ]]; then
+    record_check "native_bridge_model" "PASS" "Native bridge-model=${BRIDGE_MODEL:-n/a}, hw.target=${HW_TARGET:-n/a} preserved"
+  else
+    record_check "native_bridge_model" "WARN" "bridge-model and hw.target empty in IODeviceTree"
+  fi
+else
+  record_check "native_bridge_model" "PASS" "bridge-model=${BRIDGE_MODEL:-n/a}, hw.target=${HW_TARGET:-n/a}"
 fi
 
 # 6. Hardware SEP / ACM preservation (1.1.8 invariant)
@@ -460,7 +547,7 @@ for id in "${CHECK_IDS[@]}"; do
 done
 
 WORKAROUND_ACTIVE=0
-if [[ "$HAS_T2_ACM_FALLBACK" -eq 1 || "$HAS_T2_SPOOF_BOARD" -eq 1 || "$HAS_T2_FORCE" -eq 1 ]]; then
+if [[ "$HAS_T2_ACM_FALLBACK" -eq 1 || "$HAS_T2_SPOOF_BOARD" -eq 1 || "$HAS_T2_SPOOF_BRIDGE" -eq 1 || "$HAS_T2_FORCE" -eq 1 ]]; then
   WORKAROUND_ACTIVE=1
 fi
 
@@ -478,7 +565,7 @@ for id in "${CHECK_IDS[@]}"; do
   CHECKS_JSON="${CHECKS_JSON}\"${id}\":{\"status\":\"$(json_escape "${CHECK_STATUS[$id]}")\",\"detail\":\"$(json_escape "${CHECK_DETAIL[$id]}")\"}"
 done
 
-JSON_PAYLOAD="{\"schema\":1,\"cycle_tag\":\"$(json_escape "$CYCLE_TAG")\",\"verdict\":\"${VERDICT}\",\"host_class\":\"${HOST_CLASS}\",\"model\":\"$(json_escape "$DETECTED_MODEL")\",\"hw_model\":\"$(json_escape "$HW_MODEL")\",\"board_id\":\"$(json_escape "$BOARD_ID")\",\"bridge_model\":\"$(json_escape "$BRIDGE_MODEL")\",\"ap_board_id\":\"$(json_escape "$AP_BOARD_ID")\",\"secure_boot_policy\":\"$(json_escape "$SB_POLICY")\",\"macos_version\":\"$(json_escape "$MACOS_VERSION")\",\"macos_build\":\"$(json_escape "$MACOS_BUILD")\",\"darwin_release\":\"$(json_escape "$DARWIN_RELEASE")\",\"kext_version\":\"$(json_escape "$T2_VER")\",\"lilu_version\":\"$(json_escape "$LILU_VER")\",\"boot_args\":\"$(json_escape "$BOOT_ARGS_SUMMARY")\",\"checks\":{${CHECKS_JSON}}}"
+JSON_PAYLOAD="{\"schema\":1,\"cycle_tag\":\"$(json_escape "$CYCLE_TAG")\",\"verdict\":\"${VERDICT}\",\"host_class\":\"${HOST_CLASS}\",\"model\":\"$(json_escape "$DETECTED_MODEL")\",\"hw_model\":\"$(json_escape "$HW_MODEL")\",\"hw_target\":\"$(json_escape "$HW_TARGET")\",\"board_id\":\"$(json_escape "$BOARD_ID")\",\"bridge_model\":\"$(json_escape "$BRIDGE_MODEL")\",\"ap_board_id\":\"$(json_escape "$AP_BOARD_ID")\",\"secure_boot_policy\":\"$(json_escape "$SB_POLICY")\",\"macos_version\":\"$(json_escape "$MACOS_VERSION")\",\"macos_build\":\"$(json_escape "$MACOS_BUILD")\",\"darwin_release\":\"$(json_escape "$DARWIN_RELEASE")\",\"kext_version\":\"$(json_escape "$T2_VER")\",\"lilu_version\":\"$(json_escape "$LILU_VER")\",\"boot_args\":\"$(json_escape "$BOOT_ARGS_SUMMARY")\",\"checks\":{${CHECKS_JSON}}}"
 
 build_markdown() {
   print -r -- "<!-- t2fixup-baseline:start -->"
@@ -486,7 +573,7 @@ build_markdown() {
   print -r -- ""
   print -r -- "- **Verdict**: \`${VERDICT}\`"
   [[ -n "$CYCLE_TAG" ]] && print -r -- "- **Cycle Tag**: \`$(sanitize_cell "$CYCLE_TAG")\`"
-  print -r -- "- **Model**: \`$(sanitize_cell "$DETECTED_MODEL")\` (\`${HOST_CLASS}\`, \`hw.model=$(sanitize_cell "$HW_MODEL")\`, \`board-id=$(sanitize_cell "${BOARD_ID:-unknown}")\`)"
+  print -r -- "- **Model**: \`$(sanitize_cell "$DETECTED_MODEL")\` (\`${HOST_CLASS}\`, \`hw.model=$(sanitize_cell "$HW_MODEL")\`, \`hw.target=$(sanitize_cell "${HW_TARGET:-n/a}")\`, \`board-id=$(sanitize_cell "${BOARD_ID:-unknown}")\`, \`bridge-model=$(sanitize_cell "${BRIDGE_MODEL:-n/a}")\`)"
   print -r -- "- **macOS**: \`$(sanitize_cell "$MACOS_VERSION") (${MACOS_BUILD})\` / Darwin \`$(sanitize_cell "$DARWIN_RELEASE")\`"
   print -r -- "- **Kexts**: \`T2TahoeFixup $(sanitize_cell "$T2_VER")\` / \`Lilu $(sanitize_cell "$LILU_VER")\`"
   print -r -- "- **Boot Args (filtered)**: \`$(sanitize_cell "$BOOT_ARGS_SUMMARY")\`"

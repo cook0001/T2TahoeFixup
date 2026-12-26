@@ -18,6 +18,7 @@ constexpr const char *kDefaultSpoofModel = "MacBookPro16,2";
 struct T2State {
 	char activeBridgeModel[32];
 	char activeBoardId[32];
+	char activeModel[32];
 	bool isDebug;
 	bool isForced;
 	bool isDormant;
@@ -27,6 +28,9 @@ struct T2State {
 	bool noApBoardFix;
 	bool noVfsFix;
 	bool spoofBoardId;
+	bool spoofBridgeModel;
+	bool hasCustomBridgeArg;
+	bool hasCustomBoardArg;
 	bool noBtCoexFix;
 };
 
@@ -34,6 +38,7 @@ extern T2State state;
 
 void readBootArguments();
 void checkNativeSupport();
+void logActiveTargetProfile();
 
 bool isNativeTahoeBoardId(const char *boardId, size_t len);
 bool isInstallerProcess(const char *name);
