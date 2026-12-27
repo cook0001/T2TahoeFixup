@@ -85,10 +85,37 @@ jobs:
       - name: Fetch verified MacKernelSDK and Lilu SDK
         run: make deps
 
+      - name: Checkout pinned BridgePatcher OpenCore payloads
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bridgepatcher/BridgePatcher
+          ref: 359d6c11e4636ded60533839f6dd6ada4060bce1
+          path: bridgepatcher-payloads
+          sparse-checkout: payloads
+          persist-credentials: false
+          lfs: false
+
       - name: Build, test, and statically analyze kext bundles
         run: make clean && make test && make analyze && make all && make test-wifi
 
-      - name: Verify built kext bundles, baseline script, and checksums
+      - name: Build and verify per-model USB Test EFIs
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/usb-efis
+          python3 scripts/build_t2_usb_efis.py \
+            --bridgepatcher bridgepatcher-payloads \
+            --t2fixup-kext build/Debug/T2TahoeFixup.kext \
+            --t2wlan-injector-kext build/wifi/T2WLANInjector.kext \
+            --t2wlan-hashstore-kext build/wifi/T2WLANHashstore.kext \
+            --out-dir build/usb-efis \
+            --version "$RELEASE_VERSION" \
+            --tag "$RELEASE_TAG" \
+            --variant debug
+
+      - name: Verify built kext bundles, baseline script, USB EFIs, and checksums
         env:
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
         run: |
@@ -97,10 +124,20 @@ jobs:
           python3 -W error -m unittest discover -s tests -v
           cp scripts/Verify-T2TahoeFixup-Baseline.command build/Verify-T2TahoeFixup-Baseline.command
           chmod +x build/Verify-T2TahoeFixup-Baseline.command
+          shopt -s nullglob
+          USB_EFI_ARGS=()
+          for zip_file in build/usb-efis/T2TahoeFixup-*-USB-EFI-*.zip; do
+            USB_EFI_ARGS+=(--extra-asset "$zip_file")
+          done
+          if [ "${#USB_EFI_ARGS[@]}" -ne 20 ]; then
+            echo "::error::Expected 10 USB Test EFI archives."
+            exit 1
+          fi
           python3 scripts/verify_kext.py \
             --extra-asset build/Verify-T2TahoeFixup-Baseline.command \
             --extra-asset "build/T2WLANInjector-${RELEASE_VERSION}.zip" \
             --extra-asset "build/T2WLANHashstore-${RELEASE_VERSION}-Release.zip" \
+            "${USB_EFI_ARGS[@]}" \
             --summary "$GITHUB_STEP_SUMMARY"
 
       - name: Attest build provenance
@@ -111,6 +148,7 @@ jobs:
             build/T2TahoeFixup-*-Debug.zip
             build/T2WLANInjector-*.zip
             build/T2WLANHashstore-*-Release.zip
+            build/usb-efis/T2TahoeFixup-*-USB-EFI-*.zip
             build/Verify-T2TahoeFixup-Baseline.command
             build/SHA256SUMS.txt
 
@@ -123,13 +161,19 @@ jobs:
           TARGET_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+          shopt -s nullglob
           RELEASE_ZIP="build/T2TahoeFixup-${RELEASE_VERSION}-Release.zip"
           DEBUG_ZIP="build/T2TahoeFixup-${RELEASE_VERSION}-Debug.zip"
           WIFI_INJECTOR_ZIP="build/T2WLANInjector-${RELEASE_VERSION}.zip"
           WIFI_HASHSTORE_ZIP="build/T2WLANHashstore-${RELEASE_VERSION}-Release.zip"
           BASELINE="build/Verify-T2TahoeFixup-Baseline.command"
           CHECKSUMS="build/SHA256SUMS.txt"
-          for asset in "$RELEASE_ZIP" "$DEBUG_ZIP" "$WIFI_INJECTOR_ZIP" "$WIFI_HASHSTORE_ZIP" "$BASELINE" "$CHECKSUMS"; do
+          USB_EFI_ZIPS=(build/usb-efis/T2TahoeFixup-*-USB-EFI-*.zip)
+          if [ "${#USB_EFI_ZIPS[@]}" -ne 10 ]; then
+            echo "::error::Expected 10 USB Test EFI archives, found ${#USB_EFI_ZIPS[@]}."
+            exit 1
+          fi
+          for asset in "$RELEASE_ZIP" "$DEBUG_ZIP" "$WIFI_INJECTOR_ZIP" "$WIFI_HASHSTORE_ZIP" "$BASELINE" "$CHECKSUMS" "${USB_EFI_ZIPS[@]}"; do
             if [ ! -f "$asset" ]; then
               echo "::error::Missing test-cycle asset: $asset"
               exit 1
@@ -141,7 +185,8 @@ jobs:
             ARGS+=(--target "$TARGET_SHA")
           fi
           gh release create "$RELEASE_TAG" "${ARGS[@]}" \
-            "$RELEASE_ZIP" "$DEBUG_ZIP" "$WIFI_INJECTOR_ZIP" "$WIFI_HASHSTORE_ZIP" "$BASELINE" "$CHECKSUMS"
+            "$RELEASE_ZIP" "$DEBUG_ZIP" "$WIFI_INJECTOR_ZIP" "$WIFI_HASHSTORE_ZIP" \
+            "${USB_EFI_ZIPS[@]}" "$BASELINE" "$CHECKSUMS"
 
       - name: Ensure test-cycle labels and open or update tracking issue
         env:

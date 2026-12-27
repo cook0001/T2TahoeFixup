@@ -810,6 +810,29 @@ class TestCycleSyncAndGate(unittest.TestCase):
         meta = test_cycle.parse_cycle_meta({"title": "Test Cycle: v1.2.2-rc.1", "body": ""})
         self.assertEqual(meta, {"tag": "v1.2.2-rc.1", "version": "1.2.2", "min_verified": 5})
 
+    def test_render_cycle_body_lists_per_model_usb_efis_when_present(self) -> None:
+        checksums = (
+            "aaaa  T2TahoeFixup-1.2.2-Debug.zip\n"
+            "bbbb  T2TahoeFixup-1.2.2-USB-EFI-Macmini8.1-Debug.zip\n"
+            "cccc  T2TahoeFixup-1.2.2-USB-EFI-iMacPro1.1-Debug.zip\n"
+        )
+        body = test_cycle.render_cycle_body(
+            tag="v1.2.2-rc.1",
+            version="1.2.2",
+            repo="cook0001/T2TahoeFixup",
+            reports=[],
+            min_verified=5,
+            checksums_text=checksums,
+        )
+        self.assertIn("Per-Model USB Test EFIs (Existing Tahoe Installs Only)", body)
+        self.assertIn(
+            "[`T2TahoeFixup-1.2.2-USB-EFI-Macmini8.1-Debug.zip`]"
+            "(https://github.com/cook0001/T2TahoeFixup/releases/download/v1.2.2-rc.1/T2TahoeFixup-1.2.2-USB-EFI-Macmini8.1-Debug.zip)",
+            body,
+        )
+        self.assertIn("T2TahoeFixup-1.2.2-USB-EFI-iMacPro1.1-Debug.zip", body)
+        self.assertEqual(test_cycle.preserve_checksums_block(body), checksums.strip())
+
 
 if __name__ == "__main__":
     unittest.main()

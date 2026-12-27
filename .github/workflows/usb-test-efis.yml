@@ -1,0 +1,291 @@
+name: Publish Per-Model USB Test EFIs
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release or prerelease tag to attach USB Test EFIs to (e.g. v1.2.2-rc.1)"
+        required: true
+        type: string
+      variant:
+        description: "Kext/boot-args variant (auto = debug for prerelease tags, release for stable tags)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - debug
+          - release
+      bridgepatcher_ref:
+        description: "Pinned 40-char BridgePatcher commit SHA for OpenCore payloads"
+        required: false
+        default: "359d6c11e4636ded60533839f6dd6ada4060bce1"
+        type: string
+      update_issue:
+        description: "Refresh matching Test Cycle tracking issue with USB EFI links and updated SHA256SUMS"
+        required: false
+        default: true
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: usb-test-efis-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  publish-arm64:
+    name: Build, Verify, Attest & Attach USB Test EFIs (arm64)
+    runs-on: macos-15
+    timeout-minutes: 25
+    continue-on-error: true
+    permissions: &publish-permissions
+      contents: write
+      id-token: write
+      attestations: write
+      issues: write
+    outputs: &publish-outputs
+      ran: ${{ steps.ran.outputs.ran }}
+      passed: ${{ steps.passed.outputs.passed }}
+    steps: &publish-steps
+      - name: Checkout workflow tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tooling
+          persist-credentials: false
+
+      - name: Validate inputs and resolve tag metadata
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_VARIANT: ${{ inputs.variant }}
+          INPUT_BP_REF: ${{ inputs.bridgepatcher_ref }}
+          INPUT_UPDATE_ISSUE: ${{ inputs.update_issue }}
+        run: |
+          set -euo pipefail
+          TAG="$INPUT_TAG"
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '$TAG' must match vX.Y.Z or vX.Y.Z-rc.N."
+            exit 1
+          fi
+
+          BP_REF="${INPUT_BP_REF:-359d6c11e4636ded60533839f6dd6ada4060bce1}"
+          if ! [[ "$BP_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::bridgepatcher_ref '$BP_REF' must be a full 40-character lowercase commit SHA."
+            exit 1
+          fi
+
+          VERSION="${TAG#v}"
+          VERSION="${VERSION%%-*}"
+
+          VARIANT="${INPUT_VARIANT:-auto}"
+          if [ "$VARIANT" = "auto" ]; then
+            if [[ "$TAG" == *-* ]]; then
+              VARIANT="debug"
+            else
+              VARIANT="release"
+            fi
+          fi
+          if [ "$VARIANT" != "debug" ] && [ "$VARIANT" != "release" ]; then
+            echo "::error::Unexpected variant '$VARIANT'."
+            exit 1
+          fi
+
+          UPDATE_ISSUE="false"
+          if [ "$INPUT_UPDATE_ISSUE" = "true" ]; then
+            UPDATE_ISSUE="true"
+          fi
+
+          {
+            echo "tag=$TAG"
+            echo "tag_ref=refs/tags/$TAG"
+            echo "version=$VERSION"
+            echo "variant=$VARIANT"
+            echo "bp_ref=$BP_REF"
+            echo "update_issue=$UPDATE_ISSUE"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout target tag source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.meta.outputs.tag_ref }}
+          path: target
+          persist-credentials: false
+
+      - name: Checkout pinned BridgePatcher OpenCore payloads
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bridgepatcher/BridgePatcher
+          ref: ${{ steps.meta.outputs.bp_ref }}
+          path: bridgepatcher-payloads
+          sparse-checkout: payloads
+          persist-credentials: false
+          lfs: false
+
+      - name: Build target tag kext bundles
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          MAKEFILE_VERSION="$(awk -F':= *' '/^VERSION[[:space:]]*:=/ {print $2}' target/Makefile)"
+          if [ "$MAKEFILE_VERSION" != "$RELEASE_VERSION" ]; then
+            echo "::error::Target tag Makefile VERSION '$MAKEFILE_VERSION' does not match tag version '$RELEASE_VERSION'."
+            exit 1
+          fi
+          make -C target deps
+          make -C target clean
+          make -C target all
+          make -C target test-wifi
+
+      - name: Build and verify all 10 per-model USB Test EFIs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO_FULL: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          VARIANT: ${{ steps.meta.outputs.variant }}
+        run: |
+          set -euo pipefail
+          python3 -W error -m unittest tooling/tests/test_build_t2_usb_efis.py -v
+
+          if [ "$VARIANT" = "debug" ]; then
+            T2_KEXT="target/build/Debug/T2TahoeFixup.kext"
+          else
+            T2_KEXT="target/build/Release/T2TahoeFixup.kext"
+          fi
+
+          EXISTING_SUMS="$RUNNER_TEMP/existing-SHA256SUMS.txt"
+          rm -f "$EXISTING_SUMS"
+          gh release download "$RELEASE_TAG" \
+            --repo "$REPO_FULL" \
+            --pattern "SHA256SUMS.txt" \
+            --output "$EXISTING_SUMS" || true
+
+          MERGE_ARGS=()
+          if [ -f "$EXISTING_SUMS" ]; then
+            MERGE_ARGS+=(--merge-checksums "$EXISTING_SUMS")
+          fi
+
+          mkdir -p build/usb-efis
+          python3 tooling/scripts/build_t2_usb_efis.py \
+            --bridgepatcher bridgepatcher-payloads \
+            --t2fixup-kext "$T2_KEXT" \
+            --t2wlan-injector-kext target/build/wifi/T2WLANInjector.kext \
+            --t2wlan-hashstore-kext target/build/wifi/T2WLANHashstore.kext \
+            --out-dir build/usb-efis \
+            --version "$RELEASE_VERSION" \
+            --tag "$RELEASE_TAG" \
+            --variant "$VARIANT" \
+            --checksums-out build/SHA256SUMS.txt \
+            "${MERGE_ARGS[@]}"
+
+          {
+            echo "## USB Test EFIs (\`${RELEASE_TAG}\`, variant \`${VARIANT}\`)"
+            echo ""
+            echo '```text'
+            grep -- '-USB-EFI-' build/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest USB Test EFI build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            build/usb-efis/T2TahoeFixup-*-USB-EFI-*.zip
+            build/SHA256SUMS.txt
+
+      - name: Upload USB Test EFIs and updated SHA256SUMS.txt to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO_FULL: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          ZIPS=(build/usb-efis/T2TahoeFixup-*-USB-EFI-*.zip)
+          if [ "${#ZIPS[@]}" -ne 10 ]; then
+            echo "::error::Expected 10 USB Test EFI zips, found ${#ZIPS[@]}."
+            exit 1
+          fi
+          gh release upload "$RELEASE_TAG" "${ZIPS[@]}" build/SHA256SUMS.txt \
+            --clobber \
+            --repo "$REPO_FULL"
+
+      - name: Refresh matching Test Cycle tracking issue
+        if: steps.meta.outputs.update_issue == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO_FULL: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          TITLE="Test Cycle: ${RELEASE_TAG}"
+          export TITLE
+          gh api --paginate --slurp "repos/${REPO_FULL}/issues?labels=test-cycle&state=all&per_page=100" \
+            | jq 'add // [] | map(select(has("pull_request") | not))' > "$RUNNER_TEMP/cycles.json"
+          EXISTING="$(jq -r '[.[] | select(.title == env.TITLE)][0].number // empty' "$RUNNER_TEMP/cycles.json")"
+          if [ -z "$EXISTING" ]; then
+            echo "No Test Cycle issue found for ${RELEASE_TAG}; skipping issue update."
+            exit 0
+          fi
+
+          MIN_VERIFIED="$(python3 - "$RUNNER_TEMP/cycles.json" "$EXISTING" <<'PY'
+          import json, sys
+          sys.path.insert(0, "tooling/scripts")
+          import test_cycle
+          cycles = json.loads(open(sys.argv[1], encoding="utf-8").read())
+          num = int(sys.argv[2])
+          issue = next((i for i in cycles if int(i["number"]) == num), None)
+          meta = test_cycle.parse_cycle_meta(issue) if issue else None
+          print(int((meta or {}).get("min_verified") or test_cycle.DEFAULT_MIN_VERIFIED))
+          PY
+          )"
+
+          gh api --paginate --slurp "repos/${REPO_FULL}/issues?labels=hardware-test-report&state=all&per_page=100" \
+            | jq 'add // [] | map(select(has("pull_request") | not))' > "$RUNNER_TEMP/reports.json"
+
+          python3 tooling/scripts/test_cycle.py render-issue \
+            --tag "$RELEASE_TAG" \
+            --version "$RELEASE_VERSION" \
+            --repo "$REPO_FULL" \
+            --min-verified "$MIN_VERIFIED" \
+            --reports-json "$RUNNER_TEMP/reports.json" \
+            --checksums build/SHA256SUMS.txt \
+            --out "$RUNNER_TEMP/cycle-body.md"
+
+          gh issue edit "$EXISTING" --repo "$REPO_FULL" --body-file "$RUNNER_TEMP/cycle-body.md"
+          echo "Updated Test Cycle issue #${EXISTING} (${TITLE})."
+
+      - name: Mark as passed
+        id: passed
+        run: echo "passed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Mark as run
+        id: ran
+        if: always()
+        run: echo "ran=true" >> "$GITHUB_OUTPUT"
+
+  publish-intel:
+    name: Build, Verify, Attest & Attach USB Test EFIs (Intel fallback)
+    needs: publish-arm64
+    if: "!cancelled() && needs.publish-arm64.result != 'skipped' && needs.publish-arm64.outputs.ran != 'true'"
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    permissions: *publish-permissions
+    outputs: *publish-outputs
+    steps: *publish-steps
+
+  publish:
+    name: Publish Per-Model USB Test EFIs
+    needs: [publish-arm64, publish-intel]
+    if: "!cancelled() && needs.publish-arm64.result != 'skipped'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Verify macOS USB Test EFI publish passed
+        if: needs.publish-arm64.outputs.passed != 'true' && needs.publish-intel.outputs.passed != 'true'
+        run: |
+          echo "::error::macOS USB Test EFI publish failed or could not acquire a hosted runner"
+          exit 1
