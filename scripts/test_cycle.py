@@ -25,6 +25,7 @@ DROPPED_MODELS: list[tuple[str, str, str, str]] = [
 ]
 
 DROPPED_MODEL_SET = {m[0] for m in DROPPED_MODELS}
+DEFAULT_MIN_VERIFIED = 5
 NATIVE_ROW_KEY = "Native Tahoe T2"
 IGNORED_LABELS = {"invalid", "duplicate", "wontfix"}
 
@@ -356,7 +357,7 @@ def parse_cycle_meta(issue: dict[str, Any]) -> dict[str, Any] | None:
     tm = CYCLE_TITLE_RE.match(title)
     if tm:
         tag = tm.group(1)
-        return {"tag": tag, "version": base_version_from_tag(tag), "min_verified": 2}
+        return {"tag": tag, "version": base_version_from_tag(tag), "min_verified": DEFAULT_MIN_VERIFIED}
     return None
 
 
@@ -525,7 +526,7 @@ def cmd_sync_cycles(args: argparse.Namespace) -> int:
         if args.tag and tag != args.tag:
             continue
         version = str(meta.get("version") or base_version_from_tag(tag))
-        min_verified = int(meta.get("min_verified") or 2)
+        min_verified = int(meta.get("min_verified") or DEFAULT_MIN_VERIFIED)
         matching = [r for r in parsed_reports if r.cycle_tag == tag]
         existing_body = str(issue.get("body") or "")
         checksums_text = preserve_checksums_block(existing_body)
@@ -632,7 +633,7 @@ def main() -> int:
     p_render.add_argument("--tag", required=True)
     p_render.add_argument("--version", required=True)
     p_render.add_argument("--repo", required=True)
-    p_render.add_argument("--min-verified", type=int, default=2)
+    p_render.add_argument("--min-verified", type=int, default=DEFAULT_MIN_VERIFIED)
     p_render.add_argument("--reports-json", type=Path, default=None)
     p_render.add_argument("--checksums", type=Path, default=None)
     p_render.add_argument("--out", type=Path, default=None)
@@ -651,7 +652,7 @@ def main() -> int:
     p_gate.add_argument("--version", required=True)
     p_gate.add_argument("--cycles-json", type=Path, required=True)
     p_gate.add_argument("--reports-json", type=Path, required=True)
-    p_gate.add_argument("--min-verified", type=int, default=2)
+    p_gate.add_argument("--min-verified", type=int, default=DEFAULT_MIN_VERIFIED)
     p_gate.add_argument("--skip", action="store_true")
     p_gate.add_argument("--summary", type=Path, default=None)
     p_gate.set_defaults(func=cmd_check_gate)

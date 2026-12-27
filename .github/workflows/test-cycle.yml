@@ -13,7 +13,7 @@ on:
       min_verified:
         description: "Minimum verified dropped T2 models for READY status (1-10)"
         required: false
-        default: "2"
+        default: "5"
         type: string
 
 permissions: {}
@@ -62,7 +62,7 @@ jobs:
             exit 1
           fi
 
-          MIN_VERIFIED="${INPUT_MIN_VERIFIED:-2}"
+          MIN_VERIFIED="${INPUT_MIN_VERIFIED:-5}"
           if ! [[ "$MIN_VERIFIED" =~ ^[0-9]+$ ]] || [ "$MIN_VERIFIED" -lt 1 ] || [ "$MIN_VERIFIED" -gt 10 ]; then
             echo "::error::min_verified must be an integer between 1 and 10."
             exit 1
