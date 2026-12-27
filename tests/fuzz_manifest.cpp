@@ -116,6 +116,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 	(void)t2fixup::classifyVfsNameiPath(cstr, size, false);
 	(void)t2fixup::classifyVfsNameiPath(cstr, size, true);
 	(void)t2fixup::hasManifestAliasToken(cstr, size);
+	char fallbackBuf[256] {};
+	(void)t2fixup::formatLegacyApTicketFallbackPath(cstr, size, "j152fap", "j214kap", fallbackBuf, cap);
+	(void)t2fixup::formatLegacyApTicketFallbackPath(cstr, size, "j185ap", "j214kap", fallbackBuf, sizeof(fallbackBuf));
 	char wifiBuf[256] {};
 	(void)t2fixup::shouldRedirectWifiFirmwarePath(cstr, wifiBuf, cap);
 
@@ -135,6 +138,8 @@ int main(int argc, char **argv) {
 		"/System/Library/AssetsV2/com_apple_MobileAsset_MacSoftwareUpdate/abc.asset/AssetData/boot/BuildManifest.plist",
 		"94B73556-2197-4702-82A8-3E1337DAFBFB:ApBoardID",
 		"4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14:BridgeOSHardwareModel",
+		"apticket.j152fap.im4m",
+		"/System/Volumes/Preboot/UUID/cryptex1/current/apticket.j185ap.im4m",
 		"/usr/share/firmware/wifi/C-4355__s-C1/hawaii.trx",
 		"<plist><dict><key>BuildIdentities</key><array><dict></dict></array></dict></plist>",
 	};

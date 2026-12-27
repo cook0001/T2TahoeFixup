@@ -1452,6 +1452,59 @@ bool hasManifestAliasToken(const char *path, size_t pathLen) {
 	return false;
 }
 
+bool formatLegacyApTicketFallbackPath(const char *path, size_t pathLen,
+                                      const char *activeBridgeModel,
+                                      const char *fallbackBridgeModel,
+                                      char *outPath, size_t outSize) {
+	if (!path || pathLen == 0 || !activeBridgeModel || !fallbackBridgeModel ||
+	    !outPath || outSize == 0) {
+		return false;
+	}
+
+	size_t activeLen = strlen(activeBridgeModel);
+	size_t fallbackLen = strlen(fallbackBridgeModel);
+	if (activeLen == 0 || fallbackLen == 0 ||
+	    iequalsSpan(activeBridgeModel, activeLen, fallbackBridgeModel, fallbackLen)) {
+		return false;
+	}
+
+	constexpr char kPrefix[] = "apticket.";
+	constexpr size_t kPrefixLen = sizeof(kPrefix) - 1;
+	constexpr char kSuffix[] = ".im4m";
+	constexpr size_t kSuffixLen = sizeof(kSuffix) - 1;
+
+	size_t baseStart = 0;
+	for (size_t i = pathLen; i > 0; --i) {
+		if (path[i - 1] == '/') {
+			baseStart = i;
+			break;
+		}
+	}
+
+	size_t baseLen = pathLen - baseStart;
+	if (baseLen != kPrefixLen + activeLen + kSuffixLen)
+		return false;
+
+	const char *base = path + baseStart;
+	if (!iequalsSpan(base, kPrefixLen, kPrefix, kPrefixLen) ||
+	    !iequalsSpan(base + kPrefixLen, activeLen, activeBridgeModel, activeLen) ||
+	    !iequalsSpan(base + kPrefixLen + activeLen, kSuffixLen, kSuffix, kSuffixLen)) {
+		return false;
+	}
+
+	size_t totalLen = baseStart + kPrefixLen + fallbackLen + kSuffixLen;
+	if (totalLen + 1 > outSize)
+		return false;
+
+	if (baseStart > 0)
+		memcpy(outPath, path, baseStart);
+	memcpy(outPath + baseStart, kPrefix, kPrefixLen);
+	memcpy(outPath + baseStart + kPrefixLen, fallbackBridgeModel, fallbackLen);
+	memcpy(outPath + baseStart + kPrefixLen + fallbackLen, kSuffix, kSuffixLen);
+	outPath[totalLen] = '\0';
+	return true;
+}
+
 bool isWifiFirmwareLoaderProcess(const char *procName) {
 	if (!procName || procName[0] == '\0')
 		return false;

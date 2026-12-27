@@ -110,6 +110,10 @@ enum class VfsNameiPathKind : uint8_t {
 bool isReadOnlyManifestNameiOp(uint32_t cnNameiop, uint32_t niOp);
 VfsNameiPathKind classifyVfsNameiPath(const char *path, size_t pathLen, bool checkWifiFirmware);
 bool hasManifestAliasToken(const char *path, size_t pathLen);
+bool formatLegacyApTicketFallbackPath(const char *path, size_t pathLen,
+                                      const char *activeBridgeModel,
+                                      const char *fallbackBridgeModel,
+                                      char *outPath, size_t outSize);
 bool isWifiFirmwareLoaderProcess(const char *procName);
 bool isWifiFirmwareRedirectCandidate(const char *path);
 bool shouldRedirectWifiFirmwarePath(const char *path, char *outPath, size_t outSize);

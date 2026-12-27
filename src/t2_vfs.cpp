@@ -1,5 +1,6 @@
 #include "t2_vfs.hpp"
 #include "t2_config.hpp"
+#include "t2_identity.hpp"
 #include "t2_manifest.hpp"
 
 #include <IOKit/IOLib.h>
@@ -615,10 +616,100 @@ int callNameiWithPath(void *rawNdp, const char *redirectPath) {
 	return rc;
 }
 
-__attribute__((noinline)) int nameiAliasedPath(void *rawNdp, const char *pathBuf, size_t pathLen, bool *didHandle) {
+// Probe whether an active-target apticket.<active>.im4m is missing while a legacy
+// 1.1.9/1.2.0 OTA apticket.j214kap.im4m exists in the same Preboot directory.
+// Runs before orgNamei() under ManifestLockGuard so nameidata is never reused
+// after an error and static path scratch buffers stay off the kernel stack.
+__attribute__((noinline)) bool probeLegacyApTicketFallback(const char *pathBuf, size_t pathLen,
+                                                           vnode_t startDvp, vfs_context_t callerCtx,
+                                                           char *outRedirectPath, size_t outRedirectSize) {
+	if (state.hasCustomBridgeArg || state.hasCustomBoardArg)
+		return false;
+
+	if (!formatLegacyApTicketFallbackPath(pathBuf, pathLen,
+	                                      state.activeBridgeModel, kDefaultBridgeModel,
+	                                      outRedirectPath, outRedirectSize)) {
+		return false;
+	}
+
+	ManifestLockGuard guard;
+	if (!guard.locked())
+		return false;
+
+	const char *primaryProbePath = pathBuf;
+	const char *fallbackProbePath = outRedirectPath;
+	vfs_context_t probeCtx = nullptr;
+
+	if (pathBuf[0] == '/') {
+		probeCtx = getKernelVfsContext(callerCtx);
+	} else if (startDvp) {
+		sResolveDirBuf[0] = '\0';
+		int dirLen = static_cast<int>(sizeof(sResolveDirBuf));
+		if (vn_getpath(startDvp, sResolveDirBuf, &dirLen) != 0 || sResolveDirBuf[0] != '/')
+			return false;
+		sResolvedPathBuf[0] = '\0';
+		sCanonicalPathBuf[0] = '\0';
+		if (!joinRelativeVfsPath(sResolveDirBuf, pathBuf, sResolvedPathBuf, sizeof(sResolvedPathBuf)) ||
+		    !joinRelativeVfsPath(sResolveDirBuf, outRedirectPath, sCanonicalPathBuf, sizeof(sCanonicalPathBuf))) {
+			return false;
+		}
+		primaryProbePath = sResolvedPathBuf;
+		fallbackProbePath = sCanonicalPathBuf;
+		probeCtx = getKernelVfsContext(callerCtx);
+	} else {
+		probeCtx = callerCtx ? callerCtx : vfs_context_current();
+	}
+
+	vnode_t vp = nullptr;
+	int primaryErr = vnode_open(primaryProbePath, FREAD, 0, 0, &vp, probeCtx);
+	if (primaryErr == 0 && vp) {
+		vnode_close(vp, FREAD, probeCtx);
+		setCurrentThreadImg4LegacyFallback(false);
+		return false;
+	}
+	if (primaryErr != ENOENT)
+		return false;
+
+	vp = nullptr;
+	int fallbackErr = vnode_open(fallbackProbePath, FREAD, 0, 0, &vp, probeCtx);
+	if (fallbackErr != 0 || !vp)
+		return false;
+
+	bool isReg = (vnode_vtype(vp) == VREG);
+	vnode_close(vp, FREAD, probeCtx);
+	if (!isReg)
+		return false;
+
+	setCurrentThreadImg4LegacyFallback(true);
+	SYSLOG("t2fixup", "namei: %s missing; falling back to legacy %s (ApBoardID=0x%02x)",
+	       primaryProbePath, fallbackProbePath, kDefaultTargetApBoardId);
+	return true;
+}
+
+__attribute__((noinline)) int nameiLegacyApTicketFallback(void *rawNdp, const char *pathBuf, size_t pathLen,
+                                                          bool *didHandle) {
+	auto *ndp = static_cast<T2NameiData *>(rawNdp);
+	vnode_t startDvp = ((ndp->cn_flags & kNameiUsedvp) != 0) ? ndp->ni_usedvp : nullptr;
+	char fallbackBuf[kVfsPathMax];
+	fallbackBuf[0] = '\0';
+	if (probeLegacyApTicketFallback(pathBuf, pathLen, startDvp, vfs_context_current(),
+	                                fallbackBuf, sizeof(fallbackBuf))) {
+		*didHandle = true;
+		return callNameiWithPath(rawNdp, fallbackBuf);
+	}
+	return 0;
+}
+
+__attribute__((noinline)) int nameiAliasedPath(void *rawNdp, const char *pathBuf, size_t pathLen,
+                                               bool allowLegacyApTicketFallback, bool *didHandle) {
 	char aliasBuf[kVfsPathMax];
 	aliasBuf[0] = '\0';
 	if (shouldAliasManifest(pathBuf, pathLen, aliasBuf, sizeof(aliasBuf))) {
+		if (allowLegacyApTicketFallback) {
+			int fbRc = nameiLegacyApTicketFallback(rawNdp, aliasBuf, strlen(aliasBuf), didHandle);
+			if (*didHandle)
+				return fbRc;
+		}
 		SYSLOG_COND(state.isDebug, "t2fixup", "namei: aliased manifest %s -> %s", pathBuf, aliasBuf);
 		*didHandle = true;
 		return callNameiWithPath(rawNdp, aliasBuf);
@@ -695,10 +786,16 @@ __attribute__((noinline)) int handleNameiIntercept(void *rawNdp, bool *didHandle
 		return 0;
 	}
 
-	if (!isVfsManifestAliasProcess(procName))
+	int pid = proc_selfpid();
+	if (pid != 1 && !isVfsManifestAliasProcess(procName))
 		return 0;
 
-	return nameiAliasedPath(rawNdp, pathBuf, pathLen, didHandle);
+	bool allowLegacyFallback = isHwTargetSysctlCaller(pid, procName);
+	int rc = nameiAliasedPath(rawNdp, pathBuf, pathLen, allowLegacyFallback, didHandle);
+	if (*didHandle || !allowLegacyFallback)
+		return rc;
+
+	return nameiLegacyApTicketFallback(rawNdp, pathBuf, pathLen, didHandle);
 }
 
 int hookNamei(void *rawNdp) {
