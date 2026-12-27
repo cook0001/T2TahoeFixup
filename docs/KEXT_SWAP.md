@@ -4,6 +4,7 @@ This guide covers replacing `T2TahoeFixup.kext` and its companion Wi-Fi kexts (`
 
 Related guides:
 
+- [Per-Model USB Test and Recovery EFIs](USB_EFI.md): boot an RC test or recovery OpenCore EFI directly from a FAT32 USB flash drive without editing your internal EFI partition.
 - [Installing T2TahoeFixup](INSTALL.md): first-time OpenCore EFI setup, `config.plist` XML snippets, and T2 invariants.
 - [SSV-Safe Wi-Fi Setup](WIFI.md): initial setup and donor firmware staging for dropped-Wi-Fi T2 models.
 - [Hardware Testing Cycle & Baseline Protocol](../TESTING.md): RC test protocol and baseline verification.
@@ -164,7 +165,7 @@ If your OpenCore EFI still carries closed-source `T2TahoeFixup 1.0.x` (such as `
 
 ## 5. Recovering an Unbootable Mac
 
-If macOS Tahoe panics during boot (for example, `BORD: 13` / `ignite() returned 80` after installing Safari 27.2 on `T2TahoeFixup 1.1.8` or `1.1.7`, or a broken test build), you can replace `T2TahoeFixup.kext` without erasing your Mac.
+If macOS Tahoe panics during boot (for example, `BORD: 13` / `ignite() returned 80` after installing Safari 27.2 on `T2TahoeFixup 1.1.8` or `1.1.7`, or a broken test build), you can either boot a [per-model USB Recovery EFI](USB_EFI.md) from a FAT32 USB flash drive to reach macOS immediately, or replace `T2TahoeFixup.kext` on your existing EFI without erasing your Mac.
 
 ### Option A: From a second macOS volume on the same Mac (Sequoia or Sonoma)
 

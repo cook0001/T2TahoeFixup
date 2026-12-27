@@ -11,14 +11,30 @@ Each release candidate (`vX.Y.Z-rc.N` or `vX.Y.Z-test.N`) publishes a GitHub Pre
 
 ## 1. Download and Verify an RC Build
 
-Replace `<TAG>` and `<VERSION>` with the active test cycle tag (for example `v1.1.8-rc.1` / `1.1.8`):
+Each RC prerelease publishes both raw kext archives (for swapping into an existing EFI) and ready-to-copy per-model USB Test EFI ZIPs (`T2TahoeFixup-<VERSION>-USB-EFI-<Model>-Debug.zip`, with dots in the model identifier such as `MacBookPro15.1` or `Macmini8.1`).
+
+### Option A: Per-Model USB Test EFI (Existing Tahoe Installs Only)
+
+Use this option to test an RC on an existing macOS Tahoe installation without touching your internal EFI partition or persistent NVRAM (`WriteFlash=false`, `LauncherOption=Disabled`, authentic SMBIOS pass-through, `Debug` kext + `-t2dbg`, validated with `ocvalidate`):
+
+```sh
+curl -fsSLO https://github.com/cook0001/T2TahoeFixup/releases/download/<TAG>/T2TahoeFixup-<VERSION>-USB-EFI-<Model>-Debug.zip
+curl -fsSLO https://github.com/cook0001/T2TahoeFixup/releases/download/<TAG>/SHA256SUMS.txt
+grep "T2TahoeFixup-<VERSION>-USB-EFI-<Model>-Debug.zip" SHA256SUMS.txt | shasum -a 256 -c -
+```
+
+Unzip the archive, copy `EFI` and `System` (plus `boot.efi` and `BridgeVersion.bin` on `iMacPro1,1`) onto the root of a FAT32 USB flash drive, then hold `Option` (`Alt`) at startup and choose `EFI Boot` for the USB drive. Do not use a pre-built USB EFI for a first-time Tahoe install without first verifying `bridgeOS >= 22P` and Startup Security Utility (`No Security` + external boot allowed). See [docs/USB_EFI.md](docs/USB_EFI.md) for the full 10-model archive table and step-by-step USB instructions.
+
+### Option B: Swap Kexts in an Existing OpenCore EFI
+
+Replace `<TAG>` and `<VERSION>` with the active test cycle tag (for example `v1.2.2-rc.1` / `1.2.2`):
 
 ```sh
 curl -fsSLO https://github.com/cook0001/T2TahoeFixup/releases/download/<TAG>/T2TahoeFixup-<VERSION>-Release.zip
 curl -fsSLO https://github.com/cook0001/T2TahoeFixup/releases/download/<TAG>/T2TahoeFixup-<VERSION>-Debug.zip
 curl -fsSLO https://github.com/cook0001/T2TahoeFixup/releases/download/<TAG>/Verify-T2TahoeFixup-Baseline.command
 curl -fsSLO https://github.com/cook0001/T2TahoeFixup/releases/download/<TAG>/SHA256SUMS.txt
-shasum -a 256 -c SHA256SUMS.txt
+shasum -a 256 -c --ignore-missing SHA256SUMS.txt
 ```
 
 Install the `Debug` kext (with `-t2dbg` in `boot-args`) when testing a new RC so `t2fixup` initialization and hook logs are captured; use `Release` for steady-state verification. For step-by-step instructions on mounting the EFI partition, swapping `Debug`/`Release` bundles, toggling `-t2dbg`, and rolling back, see [docs/KEXT_SWAP.md](docs/KEXT_SWAP.md#3-testing-rc-prereleases-cipr-artifacts-and-debug-builds).

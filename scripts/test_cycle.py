@@ -422,6 +422,38 @@ def render_cycle_body(
     ]
 
     if checksums_text.strip():
+        usb_efi_assets: dict[str, str] = {}
+        for raw_line in checksums_text.splitlines():
+            parts = raw_line.strip().split(None, 1)
+            if len(parts) != 2:
+                continue
+            fname = parts[1].strip()
+            for model, _, _, _ in DROPPED_MODELS:
+                slug = model.replace(",", ".")
+                if f"-USB-EFI-{slug}-" in fname and fname.endswith(".zip"):
+                    usb_efi_assets[model] = fname
+                    break
+
+        if usb_efi_assets:
+            lines.extend(
+                [
+                    "### Per-Model USB Test EFIs (Existing Tahoe Installs Only)",
+                    "",
+                    "Ready-to-copy OpenCore USB Test EFIs (`WriteFlash=false`, `LauncherOption=Disabled`, authentic SMBIOS pass-through, `Debug` kext + `-t2dbg`) for testing on an **existing** macOS Tahoe installation without modifying your internal EFI partition. Do not use a pre-built EFI for a first-time Tahoe install without verifying `bridgeOS >= 22P` and Startup Security Utility (`No Security`).",
+                    "",
+                    "<details>",
+                    "<summary>Download per-model USB Test EFI ZIPs</summary>",
+                    "",
+                    "| Model | USB Test EFI Archive |",
+                    "| --- | --- |",
+                ]
+            )
+            for model, _, _, _ in DROPPED_MODELS:
+                fname = usb_efi_assets.get(model)
+                if fname:
+                    lines.append(f"| `{model}` | [`{fname}`]({dl_base}/{fname}) |")
+            lines.extend(["", "</details>", ""])
+
         lines.extend(
             [
                 "<details>",
