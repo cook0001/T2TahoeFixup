@@ -16,13 +16,17 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build:
-    name: Build & Verify Kext
+  build-arm64:
+    name: Build & Verify Kext (arm64)
     runs-on: macos-15
     timeout-minutes: 15
-    permissions:
+    continue-on-error: true
+    permissions: &build-permissions
       contents: read
-    steps:
+    outputs: &build-outputs
+      ran: ${{ steps.ran.outputs.ran }}
+      passed: ${{ steps.passed.outputs.passed }}
+    steps: &build-steps
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -103,3 +107,36 @@ jobs:
             build/${{ env.WIFI_HASHSTORE_ZIP }}
             build/Verify-T2TahoeFixup-Baseline.command
             build/SHA256SUMS.txt
+
+      - name: Mark as passed
+        id: passed
+        run: echo "passed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Mark as run
+        id: ran
+        if: always()
+        run: echo "ran=true" >> "$GITHUB_OUTPUT"
+
+  build-intel:
+    name: Build & Verify Kext (Intel fallback)
+    needs: build-arm64
+    if: "!cancelled() && needs.build-arm64.result != 'skipped' && needs.build-arm64.outputs.ran != 'true'"
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    permissions: *build-permissions
+    outputs: *build-outputs
+    steps: *build-steps
+
+  build:
+    name: Build & Verify Kext
+    needs: [build-arm64, build-intel]
+    if: "!cancelled() && needs.build-arm64.result != 'skipped'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Verify macOS build passed
+        if: needs.build-arm64.outputs.passed != 'true' && needs.build-intel.outputs.passed != 'true'
+        run: |
+          echo "::error::macOS build failed or could not acquire a hosted runner"
+          exit 1

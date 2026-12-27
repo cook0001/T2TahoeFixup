@@ -29,18 +29,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: Gate, Build, Attest & Publish Release
+  release-arm64:
+    name: Gate, Build, Attest & Publish Release (arm64)
     runs-on: macos-15
     timeout-minutes: 20
-    permissions:
+    continue-on-error: true
+    permissions: &release-permissions
       contents: write
       id-token: write
       attestations: write
       issues: read
-    outputs:
+    outputs: &release-outputs
       tag: ${{ steps.meta.outputs.tag }}
-    steps:
+      ran: ${{ steps.ran.outputs.ran }}
+      passed: ${{ steps.passed.outputs.passed }}
+    steps: &release-steps
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -178,6 +181,41 @@ jobs:
           fi
           gh release create "$RELEASE_TAG" "${ARGS[@]}" \
             "$RELEASE_ZIP" "$DEBUG_ZIP" "$WIFI_INJECTOR_ZIP" "$WIFI_HASHSTORE_ZIP" "$BASELINE" "$CHECKSUMS"
+
+      - name: Mark as passed
+        id: passed
+        run: echo "passed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Mark as run
+        id: ran
+        if: always()
+        run: echo "ran=true" >> "$GITHUB_OUTPUT"
+
+  release-intel:
+    name: Gate, Build, Attest & Publish Release (Intel fallback)
+    needs: release-arm64
+    if: "!cancelled() && needs.release-arm64.result != 'skipped' && needs.release-arm64.outputs.ran != 'true'"
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    permissions: *release-permissions
+    outputs: *release-outputs
+    steps: *release-steps
+
+  release:
+    name: Gate, Build, Attest & Publish Release
+    needs: [release-arm64, release-intel]
+    if: "!cancelled() && needs.release-arm64.result != 'skipped'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      tag: ${{ needs.release-arm64.outputs.tag || needs.release-intel.outputs.tag }}
+    steps:
+      - name: Verify macOS release passed
+        if: needs.release-arm64.outputs.passed != 'true' && needs.release-intel.outputs.passed != 'true'
+        run: |
+          echo "::error::macOS release failed or could not acquire a hosted runner"
+          exit 1
 
   notify-site:
     name: Notify PatchCraft Site

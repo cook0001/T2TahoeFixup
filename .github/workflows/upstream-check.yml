@@ -12,13 +12,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  upstream:
-    name: Build Against Latest Lilu & MacKernelSDK
+  upstream-arm64:
+    name: Build Against Latest Lilu & MacKernelSDK (arm64)
     runs-on: macos-15
     timeout-minutes: 15
-    permissions:
+    continue-on-error: true
+    permissions: &upstream-permissions
       contents: read
-    steps:
+    outputs: &upstream-outputs
+      ran: ${{ steps.ran.outputs.ran }}
+      passed: ${{ steps.passed.outputs.passed }}
+    steps: &upstream-steps
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,3 +88,36 @@ jobs:
           set -euo pipefail
           make clean && make test && make analyze && make all
           python3 scripts/verify_kext.py --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Mark as passed
+        id: passed
+        run: echo "passed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Mark as run
+        id: ran
+        if: always()
+        run: echo "ran=true" >> "$GITHUB_OUTPUT"
+
+  upstream-intel:
+    name: Build Against Latest Lilu & MacKernelSDK (Intel fallback)
+    needs: upstream-arm64
+    if: "!cancelled() && needs.upstream-arm64.result != 'skipped' && needs.upstream-arm64.outputs.ran != 'true'"
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    permissions: *upstream-permissions
+    outputs: *upstream-outputs
+    steps: *upstream-steps
+
+  upstream:
+    name: Build Against Latest Lilu & MacKernelSDK
+    needs: [upstream-arm64, upstream-intel]
+    if: "!cancelled() && needs.upstream-arm64.result != 'skipped'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Verify macOS upstream compatibility check passed
+        if: needs.upstream-arm64.outputs.passed != 'true' && needs.upstream-intel.outputs.passed != 'true'
+        run: |
+          echo "::error::macOS upstream SDK compatibility check failed or could not acquire a hosted runner"
+          exit 1

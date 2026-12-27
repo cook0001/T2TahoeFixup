@@ -14,13 +14,17 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  clang-analyze:
-    name: Clang Static Analyzer
+  clang-analyze-arm64:
+    name: Clang Static Analyzer (arm64)
     runs-on: macos-15
     timeout-minutes: 15
-    permissions:
+    continue-on-error: true
+    permissions: &analyze-permissions
       contents: read
-    steps:
+    outputs: &analyze-outputs
+      ran: ${{ steps.ran.outputs.ran }}
+      passed: ${{ steps.passed.outputs.passed }}
+    steps: &analyze-steps
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,3 +43,36 @@ jobs:
 
       - name: Run Clang Static Analyzer
         run: make analyze
+
+      - name: Mark as passed
+        id: passed
+        run: echo "passed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Mark as run
+        id: ran
+        if: always()
+        run: echo "ran=true" >> "$GITHUB_OUTPUT"
+
+  clang-analyze-intel:
+    name: Clang Static Analyzer (Intel fallback)
+    needs: clang-analyze-arm64
+    if: "!cancelled() && needs.clang-analyze-arm64.result != 'skipped' && needs.clang-analyze-arm64.outputs.ran != 'true'"
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    permissions: *analyze-permissions
+    outputs: *analyze-outputs
+    steps: *analyze-steps
+
+  clang-analyze:
+    name: Clang Static Analyzer
+    needs: [clang-analyze-arm64, clang-analyze-intel]
+    if: "!cancelled() && needs.clang-analyze-arm64.result != 'skipped'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Verify macOS static analysis passed
+        if: needs.clang-analyze-arm64.outputs.passed != 'true' && needs.clang-analyze-intel.outputs.passed != 'true'
+        run: |
+          echo "::error::macOS static analysis failed or could not acquire a hosted runner"
+          exit 1

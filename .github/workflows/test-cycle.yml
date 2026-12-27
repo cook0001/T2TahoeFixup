@@ -23,16 +23,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  test-cycle:
-    name: Build, Publish RC & Open Test Cycle
+  test-cycle-arm64:
+    name: Build, Publish RC & Open Test Cycle (arm64)
     runs-on: macos-15
     timeout-minutes: 20
-    permissions:
+    continue-on-error: true
+    permissions: &test-cycle-permissions
       contents: write
       id-token: write
       attestations: write
       issues: write
-    steps:
+    outputs: &test-cycle-outputs
+      ran: ${{ steps.ran.outputs.ran }}
+      passed: ${{ steps.passed.outputs.passed }}
+    steps: &test-cycle-steps
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -177,3 +181,36 @@ jobs:
             ISSUE_URL="$(gh issue create --title "$TITLE" --label "test-cycle" --body-file "$RUNNER_TEMP/cycle-body.md")"
             echo "Opened tracking issue: ${ISSUE_URL}"
           fi
+
+      - name: Mark as passed
+        id: passed
+        run: echo "passed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Mark as run
+        id: ran
+        if: always()
+        run: echo "ran=true" >> "$GITHUB_OUTPUT"
+
+  test-cycle-intel:
+    name: Build, Publish RC & Open Test Cycle (Intel fallback)
+    needs: test-cycle-arm64
+    if: "!cancelled() && needs.test-cycle-arm64.result != 'skipped' && needs.test-cycle-arm64.outputs.ran != 'true'"
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    permissions: *test-cycle-permissions
+    outputs: *test-cycle-outputs
+    steps: *test-cycle-steps
+
+  test-cycle:
+    name: Build, Publish RC & Open Test Cycle
+    needs: [test-cycle-arm64, test-cycle-intel]
+    if: "!cancelled() && needs.test-cycle-arm64.result != 'skipped'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Verify macOS test-cycle passed
+        if: needs.test-cycle-arm64.outputs.passed != 'true' && needs.test-cycle-intel.outputs.passed != 'true'
+        run: |
+          echo "::error::macOS test-cycle failed or could not acquire a hosted runner"
+          exit 1

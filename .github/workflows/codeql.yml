@@ -16,15 +16,19 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  analyze:
-    name: CodeQL C/C++
+  analyze-arm64:
+    name: CodeQL C/C++ (arm64)
     runs-on: macos-15
     timeout-minutes: 30
-    permissions:
+    continue-on-error: true
+    permissions: &codeql-permissions
       actions: read
       contents: read
       security-events: write
-    steps:
+    outputs: &codeql-outputs
+      ran: ${{ steps.ran.outputs.ran }}
+      passed: ${{ steps.passed.outputs.passed }}
+    steps: &codeql-steps
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,3 +57,36 @@ jobs:
         uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           category: "/language:c-cpp"
+
+      - name: Mark as passed
+        id: passed
+        run: echo "passed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Mark as run
+        id: ran
+        if: always()
+        run: echo "ran=true" >> "$GITHUB_OUTPUT"
+
+  analyze-intel:
+    name: CodeQL C/C++ (Intel fallback)
+    needs: analyze-arm64
+    if: "!cancelled() && needs.analyze-arm64.result != 'skipped' && needs.analyze-arm64.outputs.ran != 'true'"
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    permissions: *codeql-permissions
+    outputs: *codeql-outputs
+    steps: *codeql-steps
+
+  analyze:
+    name: CodeQL C/C++
+    needs: [analyze-arm64, analyze-intel]
+    if: "!cancelled() && needs.analyze-arm64.result != 'skipped'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Verify macOS CodeQL passed
+        if: needs.analyze-arm64.outputs.passed != 'true' && needs.analyze-intel.outputs.passed != 'true'
+        run: |
+          echo "::error::macOS CodeQL analysis failed or could not acquire a hosted runner"
+          exit 1
