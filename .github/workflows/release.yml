@@ -220,6 +220,7 @@ jobs:
   notify-site:
     name: Notify PatchCraft Site
     needs: release
+    if: always() && needs.release.result == 'success'
     permissions:
       contents: read
     uses: ./.github/workflows/notify-patchcraft-site.yml # zizmor: ignore[self-repository] actionlint 1.7.12 rejects $/ syntax
