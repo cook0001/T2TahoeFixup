@@ -23,7 +23,7 @@ curl -fsSLO https://github.com/cook0001/T2TahoeFixup/releases/download/<TAG>/SHA
 grep "T2TahoeFixup-<VERSION>-USB-EFI-<Model>-Debug.zip" SHA256SUMS.txt | shasum -a 256 -c -
 ```
 
-Unzip the archive, copy `EFI` and `System` (plus `boot.efi` and `BridgeVersion.bin` on `iMacPro1,1`) onto the root of a FAT32 USB flash drive, then hold `Option` (`Alt`) at startup and choose `EFI Boot` for the USB drive. Do not use a pre-built USB EFI for a first-time Tahoe install without first verifying `bridgeOS >= 22P` and Startup Security Utility (`No Security` + external boot allowed).
+Unzip the archive, copy `EFI` and `System` (plus `boot.efi` and `BridgeVersion.bin` on `iMacPro1,1`) onto the root of a FAT32 USB flash drive, then hold `Option` (`Alt`) at startup and choose `EFI Boot` for the USB drive. Do not use a pre-built USB EFI for a first-time Tahoe install without first verifying `bridgeOS >= 22P` and Startup Security Utility (`No Security` + external boot allowed). See [docs/USB_EFI.md](docs/USB_EFI.md) for the full 10-model archive table and step-by-step USB instructions.
 
 ### Option B: Swap Kexts in an Existing OpenCore EFI
 

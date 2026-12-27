@@ -6,6 +6,7 @@ If you want an automated setup that builds the full OpenCore EFI, companion `boo
 
 Related guides:
 
+- [Per-Model USB Test and Recovery EFIs](USB_EFI.md): ready-to-copy USB OpenCore EFIs for testing or recovering an existing Tahoe installation across all 10 dropped T2 models.
 - [Swapping and Updating Kexts](KEXT_SWAP.md): replacing `T2TahoeFixup.kext` or companion Wi-Fi kexts on an existing EFI, testing RC/CI builds, and recovering an unbootable Mac.
 - [SSV-Safe Wi-Fi Setup](WIFI.md): restoring Broadcom Wi-Fi on the five dropped-Wi-Fi T2 models (`MacBookAir8,1`, `MacBookAir8,2`, `MacBookAir9,1`, `MacBookPro15,4`, `MacBookPro16,3`).
 - [Hardware Testing Cycle & Baseline Protocol](../TESTING.md): running `Verify-T2TahoeFixup-Baseline.command` and filing hardware test reports.

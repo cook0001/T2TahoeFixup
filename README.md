@@ -8,6 +8,7 @@ Open-source Lilu kernel extension supporting Intel T2 Macs dropped from macOS Ta
 
 ## Guides
 
+- [Per-Model USB Test and Recovery EFIs](docs/USB_EFI.md): ready-to-copy, `ocvalidate`-verified USB OpenCore EFIs for all 10 dropped T2 models (existing macOS Tahoe installs only; leaves internal EFI and NVRAM untouched).
 - [Installing T2TahoeFixup](docs/INSTALL.md): manual OpenCore EFI setup, companion `boot.efi` ARV patch, NVRAM/SIP configuration, and required T2 invariants (or use [BridgePatcher](https://github.com/bridgepatcher/BridgePatcher) for automated EFI creation).
 - [Swapping and Updating Kexts](docs/KEXT_SWAP.md): updating `T2TahoeFixup.kext` and companion Wi-Fi kexts on an existing EFI, testing RC/CI `Debug` builds, migrating from `1.0.x`/`SpoofVMM`, emergency recovery, and rollback.
 - [SSV-Safe Wi-Fi Setup](docs/WIFI.md): enabling `T2WLANInjector.kext`, `T2WLANHashstore.kext`, and staged donor firmware on the five dropped-Wi-Fi T2 models.
