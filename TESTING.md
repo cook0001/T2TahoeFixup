@@ -81,4 +81,4 @@ Open a [Hardware Test Report](https://github.com/cook0001/T2TahoeFixup/issues/ne
 
 - The matching `Test Cycle: <tag>` issue updates automatically (`Reported PASS`, `Reported PASS (workaround)`, or `FAIL`).
 - After reviewing the baseline output and logs, a maintainer adds the `verified-report` label to promote a passing report to `Verified PASS`.
-- Stable releases (`vX.Y.Z`) enforce a soft hardware gate requiring at least **2 distinct dropped T2 models** with `Verified PASS` (on matching kext version `X.Y.Z`) and **0 open `FAIL` reports** across that version's RC cycles. Maintainers can override the gate for urgent fixes via `workflow_dispatch` (`skip_test_gate=true`).
+- Stable releases (`vX.Y.Z`) enforce a soft hardware gate requiring at least **5 distinct dropped T2 models** with `Verified PASS` (on matching kext version `X.Y.Z`) and **0 open `FAIL` reports** across that version's RC cycles. Maintainers can override the gate for urgent fixes via `workflow_dispatch` (`skip_test_gate=true`).

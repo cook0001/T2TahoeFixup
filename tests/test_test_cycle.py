@@ -652,6 +652,7 @@ class TestCycleSyncAndGate(unittest.TestCase):
             )
             initial_body = rendered_path.read_text(encoding="utf-8")
             self.assertIn("Status: PENDING", initial_body)
+            self.assertIn("minimum 5 required", initial_body)
             self.assertIn("deadbeef  T2TahoeFixup-1.1.8-Release.zip", initial_body)
 
             cycles_json = tmp / "cycles.json"
@@ -659,30 +660,26 @@ class TestCycleSyncAndGate(unittest.TestCase):
                 json.dumps([{"number": 20, "title": "Test Cycle: v1.1.8-rc.1", "body": initial_body}]),
                 encoding="utf-8",
             )
-            reports_json = tmp / "reports.json"
-            reports_json.write_text(
-                json.dumps(
-                    [
-                        make_report_issue(
-                            21,
-                            tag="v1.1.8-rc.1",
-                            model="MacBookPro15,4 (j213ap)",
-                            result="PASS",
-                            labels=["hardware-test-report", "verified-report"],
-                            baseline_md=self._baseline_block(verdict="PASS", model="MacBookPro15,4"),
-                        ),
-                        make_report_issue(
-                            22,
-                            tag="v1.1.8-rc.1",
-                            model="Macmini8,1 (j174ap)",
-                            result="PASS",
-                            labels=["hardware-test-report", "verified-report"],
-                            baseline_md=self._baseline_block(verdict="PASS", model="Macmini8,1"),
-                        ),
-                    ]
+            two_reports = [
+                make_report_issue(
+                    21,
+                    tag="v1.1.8-rc.1",
+                    model="MacBookPro15,4 (j213ap)",
+                    result="PASS",
+                    labels=["hardware-test-report", "verified-report"],
+                    baseline_md=self._baseline_block(verdict="PASS", model="MacBookPro15,4"),
                 ),
-                encoding="utf-8",
-            )
+                make_report_issue(
+                    22,
+                    tag="v1.1.8-rc.1",
+                    model="Macmini8,1 (j174ap)",
+                    result="PASS",
+                    labels=["hardware-test-report", "verified-report"],
+                    baseline_md=self._baseline_block(verdict="PASS", model="Macmini8,1"),
+                ),
+            ]
+            reports_json = tmp / "reports.json"
+            reports_json.write_text(json.dumps(two_reports), encoding="utf-8")
 
             plan_out = tmp / "plan.json"
             subprocess.run(
@@ -704,11 +701,31 @@ class TestCycleSyncAndGate(unittest.TestCase):
             plan = json.loads(plan_out.read_text(encoding="utf-8"))
             self.assertEqual(len(plan), 1)
             self.assertTrue(plan[0]["changed"])
-            self.assertTrue(plan[0]["ready"])
-            self.assertIn("Status: READY", plan[0]["body"])
+            self.assertFalse(plan[0]["ready"])
+            self.assertIn("Status: PENDING", plan[0]["body"])
             self.assertIn("deadbeef  T2TahoeFixup-1.1.8-Release.zip", plan[0]["body"])
 
-            # Gate check should pass with rc=0
+            # Default gate threshold requires 5 distinct dropped T2 models, so 2 models must block.
+            blocked = subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "scripts" / "test_cycle.py"),
+                    "check-gate",
+                    "--version",
+                    "1.1.8",
+                    "--cycles-json",
+                    str(cycles_json),
+                    "--reports-json",
+                    str(reports_json),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(blocked.returncode, 1)
+            self.assertIn("need >=5", blocked.stdout)
+
+            # Explicit --min-verified 2 override still passes with 2 models.
             subprocess.run(
                 [
                     sys.executable,
@@ -725,6 +742,73 @@ class TestCycleSyncAndGate(unittest.TestCase):
                 ],
                 check=True,
             )
+
+            # Adding 3 more distinct verified dropped T2 models (5 total) satisfies the default gate.
+            five_reports = two_reports + [
+                make_report_issue(
+                    23,
+                    tag="v1.1.8-rc.1",
+                    model="MacBookPro15,1 (j680ap)",
+                    result="PASS",
+                    labels=["hardware-test-report", "verified-report"],
+                    baseline_md=self._baseline_block(verdict="PASS", model="MacBookPro15,1"),
+                ),
+                make_report_issue(
+                    24,
+                    tag="v1.1.8-rc.1",
+                    model="iMacPro1,1 (j137ap)",
+                    result="PASS",
+                    labels=["hardware-test-report", "verified-report"],
+                    baseline_md=self._baseline_block(verdict="PASS", model="iMacPro1,1"),
+                ),
+                make_report_issue(
+                    25,
+                    tag="v1.1.8-rc.1",
+                    model="MacBookAir8,1 (j140kap)",
+                    result="PASS",
+                    labels=["hardware-test-report", "verified-report"],
+                    baseline_md=self._baseline_block(verdict="PASS", model="MacBookAir8,1"),
+                ),
+            ]
+            reports_json.write_text(json.dumps(five_reports), encoding="utf-8")
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "scripts" / "test_cycle.py"),
+                    "sync-cycles",
+                    "--repo",
+                    "cook0001/T2TahoeFixup",
+                    "--cycles-json",
+                    str(cycles_json),
+                    "--reports-json",
+                    str(reports_json),
+                    "--plan-out",
+                    str(plan_out),
+                ],
+                check=True,
+            )
+            plan5 = json.loads(plan_out.read_text(encoding="utf-8"))
+            self.assertTrue(plan5[0]["ready"])
+            self.assertIn("Status: READY", plan5[0]["body"])
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "scripts" / "test_cycle.py"),
+                    "check-gate",
+                    "--version",
+                    "1.1.8",
+                    "--cycles-json",
+                    str(cycles_json),
+                    "--reports-json",
+                    str(reports_json),
+                ],
+                check=True,
+            )
+
+    def test_default_min_verified_is_five(self) -> None:
+        self.assertEqual(test_cycle.DEFAULT_MIN_VERIFIED, 5)
+        meta = test_cycle.parse_cycle_meta({"title": "Test Cycle: v1.2.2-rc.1", "body": ""})
+        self.assertEqual(meta, {"tag": "v1.2.2-rc.1", "version": "1.2.2", "min_verified": 5})
 
 
 if __name__ == "__main__":
