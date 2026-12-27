@@ -1,5 +1,6 @@
 #include "t2_vfs.hpp"
 #include "t2_config.hpp"
+#include "t2_identity.hpp"
 #include "t2_manifest.hpp"
 
 #include <IOKit/IOLib.h>
@@ -28,14 +29,18 @@ constexpr size_t kVfsPathMax = 1024;
 constexpr uint32_t kNameiUsedvp = 0x00400000U;
 constexpr uint32_t kNameiContLookup = 0x00000002U;
 constexpr uint32_t kNameiResolveBeneath = 0x00004000U;
+constexpr uint32_t kNameiUseAtfd = 0x00400000U;
 
-// Verified against macOS 26.7.3 (XNU 25.6.0 KDK) struct nameidata:
+// Verified against macOS 26.0-26.7.5 (XNU 25.0.0-25.6.0 KDKs) struct nameidata:
 //   +0x000: ni_dirp, +0x008: ni_segflg, +0x00c: ni_op (enum path_operation),
-//   +0x020: ni_usedvp (start directory when USEDVP is set),
-//   +0x028: ni_vp, +0x030: ni_dvp,
+//   +0x020: ni_usedvp (zeroed by _namei before copying ni_dvp),
+//   +0x028: ni_vp, +0x030: ni_dvp (caller start directory when USEDVP is set),
 //   +0x150: ni_cnd.cn_nameiop (LOOKUP = 0, OPMASK = 0x3),
 //   +0x154: ni_cnd.cn_flags (USEDVP = 0x00400000),
-//   +0x190: ni_flag (NAMEI_CONTLOOKUP = 0x2, NAMEI_RESOLVE_BENEATH = 0x4000).
+//   +0x158: ni_cnd.cn_context,
+//   +0x190: ni_flag (NAMEI_CONTLOOKUP = 0x2, NAMEI_RESOLVE_BENEATH = 0x4000,
+//                    NAMEI_USEATFD = 0x00400000 on 26.4+),
+//   +0x198: ni_atfd (added in 26.4 / XNU 25.4.0; read only when NAMEI_USEATFD is set).
 struct T2NameiData {
 	user_addr_t ni_dirp;
 	enum uio_seg ni_segflg;
@@ -47,8 +52,11 @@ struct T2NameiData {
 	uint8_t pad1_[0x150 - (0x30 + sizeof(vnode_t))];
 	uint32_t cn_nameiop;
 	uint32_t cn_flags;
-	uint8_t pad2_[0x190 - 0x158];
+	vfs_context_t cn_context;
+	uint8_t pad2_[0x190 - (0x158 + sizeof(vfs_context_t))];
 	uint32_t ni_flag;
+	int32_t ni_ncgeneration;
+	int32_t ni_atfd;
 };
 static_assert(offsetof(T2NameiData, ni_dirp) == 0x00, "T2NameiData::ni_dirp offset mismatch");
 static_assert(offsetof(T2NameiData, ni_segflg) == 0x08, "T2NameiData::ni_segflg offset mismatch");
@@ -58,7 +66,9 @@ static_assert(offsetof(T2NameiData, ni_vp) == 0x28, "T2NameiData::ni_vp offset m
 static_assert(offsetof(T2NameiData, ni_dvp) == 0x30, "T2NameiData::ni_dvp offset mismatch");
 static_assert(offsetof(T2NameiData, cn_nameiop) == 0x150, "T2NameiData::cn_nameiop offset mismatch");
 static_assert(offsetof(T2NameiData, cn_flags) == 0x154, "T2NameiData::cn_flags offset mismatch");
+static_assert(offsetof(T2NameiData, cn_context) == 0x158, "T2NameiData::cn_context offset mismatch");
 static_assert(offsetof(T2NameiData, ni_flag) == 0x190, "T2NameiData::ni_flag offset mismatch");
+static_assert(offsetof(T2NameiData, ni_atfd) == 0x198, "T2NameiData::ni_atfd offset mismatch");
 
 // macOS 26 expanded struct vnode_attr to 456 bytes (0x1c8), larger than older
 // MacKernelSDK headers (432 bytes / 0x1b0). Pad to 512 bytes for ABI safety.
@@ -85,9 +95,11 @@ struct PatchedCacheEntry {
 };
 
 using t_vfsContextKernel = vfs_context_t (*)(void);
+using t_vnodeGetFromFd = int (*)(vfs_context_t ctx, int fd, vnode_t *vpp);
 using t_namei = int (*)(void *ndp);
 
 t_vfsContextKernel fnVfsContextKernel = nullptr;
+t_vnodeGetFromFd fnVnodeGetFromFd = nullptr;
 t_namei orgNamei = nullptr;
 
 ShadowSlot sShadowSlots[kShadowSlotCount] {};
@@ -615,10 +627,178 @@ int callNameiWithPath(void *rawNdp, const char *redirectPath) {
 	return rc;
 }
 
-__attribute__((noinline)) int nameiAliasedPath(void *rawNdp, const char *pathBuf, size_t pathLen, bool *didHandle) {
+class StartDirVnodeGuard {
+public:
+	StartDirVnodeGuard(const T2NameiData *ndp, const char *pathBuf, vfs_context_t callerCtx)
+	    : dvp_(nullptr), owned_(false), failed_(false) {
+		if (!ndp || !pathBuf || pathBuf[0] == '\0' || pathBuf[0] == '/')
+			return;
+
+		// XNU vnode_lookupat()/NDINIT(..., USEDVP, ..., dvp) passes the start directory
+		// vnode in ni_dvp (+0x30); _namei zeroes ni_usedvp (+0x20) before copying ni_dvp.
+		if ((ndp->cn_flags & kNameiUsedvp) != 0) {
+			if (ndp->ni_dvp && vnode_vtype(ndp->ni_dvp) == VDIR) {
+				dvp_ = ndp->ni_dvp;
+			} else {
+				failed_ = true;
+			}
+			return;
+		}
+
+		// Starting in macOS 26.4 (XNU 25.4.0), openat() leaves USEDVP unset and passes
+		// NAMEI_USEATFD (ni_flag 0x00400000) + ni_atfd (+0x198) for _namei to resolve.
+		// Only read ni_atfd when NAMEI_USEATFD is set (26.0-26.3.2 nameidata is 408 bytes).
+		if ((ndp->ni_flag & kNameiUseAtfd) != 0) {
+			if (ndp->ni_atfd < 0 || !fnVnodeGetFromFd) {
+				failed_ = true;
+				return;
+			}
+			vfs_context_t fdCtx = ndp->cn_context ? ndp->cn_context : callerCtx;
+			vnode_t resolved = nullptr;
+			int err = fnVnodeGetFromFd(fdCtx, ndp->ni_atfd, &resolved);
+			if (err == 0 && resolved != nullptr) {
+				if (vnode_vtype(resolved) == VDIR) {
+					dvp_ = resolved;
+					owned_ = true;
+				} else {
+					vnode_put(resolved);
+					failed_ = true;
+				}
+			} else {
+				SYSLOG_COND(state.isDebug, "t2fixup",
+				            "StartDirVnodeGuard: vnode_getfromfd(fd=%d) failed (%d) for %s",
+				            ndp->ni_atfd, err, pathBuf);
+				failed_ = true;
+			}
+		}
+	}
+
+	~StartDirVnodeGuard() {
+		if (owned_ && dvp_)
+			vnode_put(dvp_);
+	}
+
+	StartDirVnodeGuard(const StartDirVnodeGuard &) = delete;
+	StartDirVnodeGuard &operator=(const StartDirVnodeGuard &) = delete;
+
+	vnode_t vnode() const {
+		return dvp_;
+	}
+
+	bool failed() const {
+		return failed_;
+	}
+
+private:
+	vnode_t dvp_;
+	bool owned_;
+	bool failed_;
+};
+
+// Probe whether an active-target apticket.<active>.im4m is missing while a legacy
+// 1.1.9/1.2.0 OTA apticket.j214kap.im4m exists in the same Preboot directory.
+// Runs before orgNamei() under ManifestLockGuard so nameidata is never reused
+// after an error and static path scratch buffers stay off the kernel stack.
+__attribute__((noinline)) bool probeLegacyApTicketFallback(const char *pathBuf, vnode_t startDvp,
+                                                           vfs_context_t callerCtx,
+                                                           const char *fallbackRelOrAbs) {
+	ManifestLockGuard guard;
+	if (!guard.locked())
+		return false;
+
+	const char *primaryProbePath = pathBuf;
+	const char *fallbackProbePath = fallbackRelOrAbs;
+	vfs_context_t probeCtx = nullptr;
+
+	if (pathBuf[0] == '/') {
+		probeCtx = getKernelVfsContext(callerCtx);
+	} else if (startDvp) {
+		sResolveDirBuf[0] = '\0';
+		int dirLen = static_cast<int>(sizeof(sResolveDirBuf));
+		int gpErr = vn_getpath(startDvp, sResolveDirBuf, &dirLen);
+		if (gpErr != 0 || sResolveDirBuf[0] != '/') {
+			SYSLOG_COND(state.isDebug, "t2fixup",
+			            "probeLegacyApTicketFallback: vn_getpath(startDvp) failed (%d) for %s",
+			            gpErr, pathBuf);
+			return false;
+		}
+		sResolvedPathBuf[0] = '\0';
+		sCanonicalPathBuf[0] = '\0';
+		if (!joinRelativeVfsPath(sResolveDirBuf, pathBuf, sResolvedPathBuf, sizeof(sResolvedPathBuf)) ||
+		    !joinRelativeVfsPath(sResolveDirBuf, fallbackRelOrAbs, sCanonicalPathBuf, sizeof(sCanonicalPathBuf))) {
+			return false;
+		}
+		primaryProbePath = sResolvedPathBuf;
+		fallbackProbePath = sCanonicalPathBuf;
+		probeCtx = getKernelVfsContext(callerCtx);
+	} else {
+		probeCtx = callerCtx ? callerCtx : vfs_context_current();
+	}
+
+	vnode_t vp = nullptr;
+	int primaryErr = vnode_open(primaryProbePath, FREAD, 0, 0, &vp, probeCtx);
+	if (primaryErr == 0 && vp) {
+		vnode_close(vp, FREAD, probeCtx);
+		setCurrentThreadImg4LegacyFallback(false);
+		return false;
+	}
+	if (primaryErr != ENOENT)
+		return false;
+
+	vp = nullptr;
+	int fallbackErr = vnode_open(fallbackProbePath, FREAD, 0, 0, &vp, probeCtx);
+	if (fallbackErr != 0 || !vp)
+		return false;
+
+	bool isReg = (vnode_vtype(vp) == VREG);
+	vnode_close(vp, FREAD, probeCtx);
+	if (!isReg)
+		return false;
+
+	setCurrentThreadImg4LegacyFallback(true);
+	SYSLOG("t2fixup", "namei: %s missing; falling back to legacy %s (ApBoardID=0x%02x)",
+	       primaryProbePath, fallbackProbePath, kDefaultTargetApBoardId);
+	return true;
+}
+
+__attribute__((noinline)) int nameiLegacyApTicketFallback(void *rawNdp, const char *pathBuf, size_t pathLen,
+                                                          bool *didHandle) {
+	if (state.hasCustomBridgeArg || state.hasCustomBoardArg)
+		return 0;
+
+	char fallbackBuf[kVfsPathMax];
+	fallbackBuf[0] = '\0';
+	if (!formatLegacyApTicketFallbackPath(pathBuf, pathLen,
+	                                      state.activeBridgeModel, kDefaultBridgeModel,
+	                                      fallbackBuf, sizeof(fallbackBuf))) {
+		return 0;
+	}
+
+	auto *ndp = static_cast<T2NameiData *>(rawNdp);
+	bool shouldFallback = false;
+	{
+		vfs_context_t callerCtx = ndp->cn_context ? ndp->cn_context : vfs_context_current();
+		StartDirVnodeGuard startDir(ndp, pathBuf, callerCtx);
+		if (!startDir.failed())
+			shouldFallback = probeLegacyApTicketFallback(pathBuf, startDir.vnode(), callerCtx, fallbackBuf);
+	}
+	if (shouldFallback) {
+		*didHandle = true;
+		return callNameiWithPath(rawNdp, fallbackBuf);
+	}
+	return 0;
+}
+
+__attribute__((noinline)) int nameiAliasedPath(void *rawNdp, const char *pathBuf, size_t pathLen,
+                                               bool allowLegacyApTicketFallback, bool *didHandle) {
 	char aliasBuf[kVfsPathMax];
 	aliasBuf[0] = '\0';
 	if (shouldAliasManifest(pathBuf, pathLen, aliasBuf, sizeof(aliasBuf))) {
+		if (allowLegacyApTicketFallback) {
+			int fbRc = nameiLegacyApTicketFallback(rawNdp, aliasBuf, strlen(aliasBuf), didHandle);
+			if (*didHandle)
+				return fbRc;
+		}
 		SYSLOG_COND(state.isDebug, "t2fixup", "namei: aliased manifest %s -> %s", pathBuf, aliasBuf);
 		*didHandle = true;
 		return callNameiWithPath(rawNdp, aliasBuf);
@@ -683,9 +863,13 @@ __attribute__((noinline)) int handleNameiIntercept(void *rawNdp, bool *didHandle
 		if (!isBuildManifestPatchProcess(procName))
 			return 0;
 
-		vnode_t startDvp = ((ndp->cn_flags & kNameiUsedvp) != 0) ? ndp->ni_usedvp : nullptr;
 		const char *shadowPath = nullptr;
-		ensureManifestPatched(pathBuf, startDvp, vfs_context_current(), &shadowPath);
+		{
+			vfs_context_t callerCtx = ndp->cn_context ? ndp->cn_context : vfs_context_current();
+			StartDirVnodeGuard startDir(ndp, pathBuf, callerCtx);
+			if (!startDir.failed())
+				ensureManifestPatched(pathBuf, startDir.vnode(), callerCtx, &shadowPath);
+		}
 		if (shadowPath) {
 			SYSLOG_COND(state.isDebug, "t2fixup", "namei: redirecting %s -> shadow %s (%s)",
 			            pathBuf, shadowPath, procName);
@@ -695,10 +879,16 @@ __attribute__((noinline)) int handleNameiIntercept(void *rawNdp, bool *didHandle
 		return 0;
 	}
 
-	if (!isVfsManifestAliasProcess(procName))
+	int pid = proc_selfpid();
+	if (pid != 1 && !isVfsManifestAliasProcess(procName))
 		return 0;
 
-	return nameiAliasedPath(rawNdp, pathBuf, pathLen, didHandle);
+	bool allowLegacyFallback = isHwTargetSysctlCaller(pid, procName);
+	int rc = nameiAliasedPath(rawNdp, pathBuf, pathLen, allowLegacyFallback, didHandle);
+	if (*didHandle || !allowLegacyFallback)
+		return rc;
+
+	return nameiLegacyApTicketFallback(rawNdp, pathBuf, pathLen, didHandle);
 }
 
 int hookNamei(void *rawNdp) {
@@ -747,8 +937,18 @@ void installVfsHooks(KernelPatcher &patcher) {
 		patcher.clearError();
 	}
 
-	// Hook _namei as the single VFS interception point: vnode_lookup() and vnode_lookupat()
-	// unconditionally forward into _namei() with ni_dvp/USEDVP already populated.
+	fnVnodeGetFromFd = reinterpret_cast<t_vnodeGetFromFd>(
+		patcher.solveSymbol(KernelPatcher::KernelID, "_vnode_getfromfd"));
+	if (fnVnodeGetFromFd) {
+		SYSLOG("t2fixup", "Resolved _vnode_getfromfd for openat() VFS resolution");
+	} else {
+		SYSLOG("t2fixup", "Failed to resolve _vnode_getfromfd (%d); openat() dirfd resolution unavailable",
+		       patcher.getError());
+		patcher.clearError();
+	}
+
+	// Hook _namei as the single VFS interception point: vnode_lookup(), vnode_lookupat(),
+	// and openat() all forward into _namei() with either USEDVP/ni_dvp or NAMEI_USEATFD/ni_atfd.
 	KernelPatcher::RouteRequest nameiReq("_namei", hookNamei, orgNamei);
 	if (patcher.routeMultiple(KernelPatcher::KernelID, &nameiReq, 1)) {
 		SYSLOG("t2fixup", "Hooked _namei successfully");

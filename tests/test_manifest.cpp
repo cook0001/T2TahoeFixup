@@ -1250,6 +1250,78 @@ void testVfsNameiPathClassification() {
 	assert(hasToken("Mac-937A206F2EE63C01"));
 }
 
+void testLegacyApTicketFallbackFormatting() {
+	using t2fixup::VfsNameiPathKind;
+	using t2fixup::classifyVfsNameiPath;
+	using t2fixup::formatLegacyApTicketFallbackPath;
+	using t2fixup::hasManifestAliasToken;
+
+	char out[256] {};
+
+	// Relative openat() filenames used by dyld/libignition (_cryptex_open) for all
+	// 4 dropped T2 models whose target migrated away from j214kap in 1.2.1.
+	const char *migratedTargets[] = { "j152fap", "j185ap", "j185fap" };
+	for (const char *target : migratedTargets) {
+		char rel[64] {};
+		snprintf(rel, sizeof(rel), "apticket.%s.im4m", target);
+		size_t relLen = strlen(rel);
+		assert(classifyVfsNameiPath(rel, relLen, false) == VfsNameiPathKind::ManifestCandidate);
+		assert(hasManifestAliasToken(rel, relLen));
+		assert(formatLegacyApTicketFallbackPath(rel, relLen, target, "j214kap", out, sizeof(out)));
+		assert(strcmp(out, "apticket.j214kap.im4m") == 0);
+
+		char absPath[160] {};
+		snprintf(absPath, sizeof(absPath),
+		         "/System/Volumes/Preboot/AAAA-BBBB/cryptex1/current/apticket.%s.im4m", target);
+		assert(formatLegacyApTicketFallbackPath(absPath, strlen(absPath), target, "j214kap", out, sizeof(out)));
+		assert(strcmp(out, "/System/Volumes/Preboot/AAAA-BBBB/cryptex1/current/apticket.j214kap.im4m") == 0);
+
+		char relSub[96] {};
+		snprintf(relSub, sizeof(relSub), "downlevel/current/apticket.%s.im4m", target);
+		assert(formatLegacyApTicketFallbackPath(relSub, strlen(relSub), target, "j214kap", out, sizeof(out)));
+		assert(strcmp(out, "downlevel/current/apticket.j214kap.im4m") == 0);
+	}
+
+	// Case-insensitive matching on filename prefix/model/suffix.
+	const char *upper = "/System/Volumes/Preboot/UUID/cryptex1/current/APTICKET.J152FAP.IM4M";
+	assert(formatLegacyApTicketFallbackPath(upper, strlen(upper), "j152fap", "j214kap", out, sizeof(out)));
+	assert(strcmp(out, "/System/Volumes/Preboot/UUID/cryptex1/current/apticket.j214kap.im4m") == 0);
+
+	// Models that remained on j214kap must not trigger fallback.
+	const char *same = "apticket.j214kap.im4m";
+	assert(!formatLegacyApTicketFallbackPath(same, strlen(same), "j214kap", "j214kap", out, sizeof(out)));
+	assert(!formatLegacyApTicketFallbackPath(same, strlen(same), "J214KAP", "j214kap", out, sizeof(out)));
+
+	// Reject non-matching targets, ECID-suffixed names, extra prefixes/suffixes, and non-tickets.
+	const char *rejected[] = {
+		"apticket.j680ap.im4m",
+		"apticket.j214kap.im4m",
+		"apticket.j152fap.1234ABCD.im4m",
+		"apticket.j152fap.im4m.bak",
+		"myapticket.j152fap.im4m",
+		"apticket.j152fap.der",
+		"/System/Volumes/Preboot/UUID/cryptex1/current/BuildManifest.plist",
+		"/System/Volumes/Preboot/UUID/cryptex1/current/os.dmg",
+		"",
+	};
+	for (const char *p : rejected) {
+		assert(!formatLegacyApTicketFallbackPath(p, strlen(p), "j152fap", "j214kap", out, sizeof(out)));
+	}
+
+	// Null and tight-buffer boundary checks.
+	assert(!formatLegacyApTicketFallbackPath(nullptr, 0, "j152fap", "j214kap", out, sizeof(out)));
+	assert(!formatLegacyApTicketFallbackPath("apticket.j152fap.im4m", 21, nullptr, "j214kap", out, sizeof(out)));
+	assert(!formatLegacyApTicketFallbackPath("apticket.j152fap.im4m", 21, "j152fap", nullptr, out, sizeof(out)));
+	assert(!formatLegacyApTicketFallbackPath("apticket.j152fap.im4m", 21, "j152fap", "j214kap", nullptr, sizeof(out)));
+	assert(!formatLegacyApTicketFallbackPath("apticket.j152fap.im4m", 21, "j152fap", "j214kap", out, 0));
+
+	// Exact-fit vs 1-byte-short buffer for "apticket.j214kap.im4m" (21 chars + NUL = 22).
+	char exact[22] {};
+	assert(!formatLegacyApTicketFallbackPath("apticket.j185ap.im4m", 20, "j185ap", "j214kap", exact, 21));
+	assert(formatLegacyApTicketFallbackPath("apticket.j185ap.im4m", 20, "j185ap", "j214kap", exact, 22));
+	assert(strcmp(exact, "apticket.j214kap.im4m") == 0);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1271,6 +1343,7 @@ int main(int argc, char **argv) {
 	testTargetIdentityProfiles();
 	testInstallerSysctlProcessPolicy();
 	testVfsNameiPathClassification();
+	testLegacyApTicketFallbackFormatting();
 	printf("All synthetic manifest tests passed.\n");
 
 	if (argc >= 3 && strcmp(argv[1], "--patch-file") == 0) {

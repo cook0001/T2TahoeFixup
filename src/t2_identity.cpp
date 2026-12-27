@@ -59,11 +59,18 @@ const void *sChipCryptex1BootX86 = nullptr;
 const void *sChipCryptex1GenericX86 = nullptr;
 constexpr size_t kImg4ThreadSlots = 8;
 thread_t sImg4CryptexThreads[kImg4ThreadSlots] {};
+// Slot 0 is reserved for PID 1 (dyld/libignition) so early-boot Cryptex1/downlevel
+// mounting cannot be evicted by other threads; slots 1..kImg4ThreadSlots-1 track
+// non-PID-1 threads that fell back to legacy apticket.j214kap.im4m.
+thread_t sImg4LegacyFallbackThreads[kImg4ThreadSlots] {};
+uint32_t sImg4LegacyFallbackEvict = 0;
 
 // Persistent kext-owned spoof objects so AppleEFINVRAM::getProperty() callers
 // (which immediately release() the object returned by copyProperty() and assume
 // the backing cache holds >= 1 reference) never observe a use-after-free.
-OSData *sSpoofApBoardData[5] {}; // slots 0..3 -> lengths 1..4, slot 4 -> length 8
+// Bank 0 caches the active target profile's ApBoardID; bank 1 caches the legacy
+// j214kap (0x3E) fallback ApBoardID so the two values never collide.
+OSData *sSpoofApBoardData[2][5] {}; // [legacyBank][0..3 -> lengths 1..4, 4 -> length 8]
 OSData *sSpoofModelData[2][2] {}; // [uppercase][hadTrailingNul]
 OSString *sSpoofModelString[2] {}; // [uppercase]
 const OSSymbol *sSecureBootPolicyKey = nullptr;
@@ -326,7 +333,8 @@ LIBKERN_RETURNS_NOT_RETAINED T *publishCachedObject(T **slot, LIBKERN_CONSUMED T
 	return expected;
 }
 
-LIBKERN_RETURNS_NOT_RETAINED OSData *getCachedSpoofApBoardData(uint32_t targetBoardId, unsigned int outLen) {
+LIBKERN_RETURNS_NOT_RETAINED OSData *getCachedSpoofApBoardData(uint32_t targetBoardId, unsigned int outLen,
+                                                               bool useLegacyBank) {
 	size_t idx = 0;
 	if (outLen >= 1 && outLen <= sizeof(uint32_t))
 		idx = outLen - 1;
@@ -335,11 +343,12 @@ LIBKERN_RETURNS_NOT_RETAINED OSData *getCachedSpoofApBoardData(uint32_t targetBo
 	else
 		return nullptr;
 
-	if (OSData *cached = __atomic_load_n(&sSpoofApBoardData[idx], __ATOMIC_ACQUIRE))
+	size_t bank = useLegacyBank ? 1U : 0U;
+	if (OSData *cached = __atomic_load_n(&sSpoofApBoardData[bank][idx], __ATOMIC_ACQUIRE))
 		return cached;
 
 	uint64_t leVal = targetBoardId;
-	return publishCachedObject(&sSpoofApBoardData[idx], OSData::withBytes(&leVal, outLen));
+	return publishCachedObject(&sSpoofApBoardData[bank][idx], OSData::withBytes(&leVal, outLen));
 }
 
 LIBKERN_RETURNS_NOT_RETAINED OSObject *getCachedSpoofModel(bool uppercase, bool isData, bool hadTrailingNul) {
@@ -450,6 +459,9 @@ bool isDtSecureBootPolicySafe(const void *self) {
 		orgCopyPropertyWithGUIDAndName(self, kAppleSecureBootGuid, "AppleSecureBootPolicy"));
 }
 
+bool isCurrentThreadInImg4Cryptex();
+bool isCurrentThreadImg4LegacyFallback();
+
 LIBKERN_RETURNS_RETAINED OSObject *spoofApBoardIdObject(LIBKERN_CONSUMED OSObject *orig, const char *procName, const char *sourceTag) {
 	if (!orig)
 		return nullptr;
@@ -469,6 +481,14 @@ LIBKERN_RETURNS_RETAINED OSObject *spoofApBoardIdObject(LIBKERN_CONSUMED OSObjec
 		return orig;
 
 	uint32_t targetBoardId = resolveTargetApBoardId(state.activeBridgeModel);
+	const char *targetBridge = state.activeBridgeModel;
+	bool useLegacyBank = false;
+	if (isCurrentThreadInImg4Cryptex() && isCurrentThreadImg4LegacyFallback() &&
+	    targetBoardId != kDefaultTargetApBoardId) {
+		targetBoardId = kDefaultTargetApBoardId;
+		targetBridge = kDefaultBridgeModel;
+		useLegacyBank = true;
+	}
 	if (realBoardId == targetBoardId)
 		return orig;
 
@@ -476,13 +496,13 @@ LIBKERN_RETURNS_RETAINED OSObject *spoofApBoardIdObject(LIBKERN_CONSUMED OSObjec
 	if (outLen < sizeof(uint32_t) && (targetBoardId >> (outLen * 8)) != 0)
 		outLen = sizeof(uint32_t);
 
-	OSData *cached = getCachedSpoofApBoardData(targetBoardId, outLen);
+	OSData *cached = getCachedSpoofApBoardData(targetBoardId, outLen, useLegacyBank);
 	if (!cached)
 		return orig;
 
 	SYSLOG("t2fixup", "%s ApBoardID (%s): 0x%02llx -> 0x%02x (%s, %u bytes)",
 	       sourceTag, procName, static_cast<unsigned long long>(realBoardId),
-	       targetBoardId, state.activeBridgeModel, outLen);
+	       targetBoardId, targetBridge, outLen);
 	cached->retain();
 	orig->release();
 	return cached;
@@ -569,6 +589,17 @@ bool isCurrentThreadInImg4Cryptex() {
 		return false;
 	for (size_t i = 0; i < kImg4ThreadSlots; ++i) {
 		if (__atomic_load_n(&sImg4CryptexThreads[i], __ATOMIC_ACQUIRE) == self)
+			return true;
+	}
+	return false;
+}
+
+bool isCurrentThreadImg4LegacyFallback() {
+	thread_t self = current_thread();
+	if (!self)
+		return false;
+	for (size_t i = 0; i < kImg4ThreadSlots; ++i) {
+		if (__atomic_load_n(&sImg4LegacyFallbackThreads[i], __ATOMIC_ACQUIRE) == self)
 			return true;
 	}
 	return false;
@@ -950,6 +981,42 @@ void installNvramHooks(KernelPatcher &patcher) {
 		patcher.clearError();
 		orgCopyPropertyWithGUIDAndName = nullptr;
 	}
+}
+
+void setCurrentThreadImg4LegacyFallback(bool enabled) {
+	thread_t self = current_thread();
+	if (!self)
+		return;
+
+	if (proc_selfpid() == 1) {
+		__atomic_store_n(&sImg4LegacyFallbackThreads[0], enabled ? self : nullptr, __ATOMIC_RELEASE);
+		return;
+	}
+
+	if (!enabled) {
+		for (size_t i = 1; i < kImg4ThreadSlots; ++i) {
+			thread_t expected = self;
+			__atomic_compare_exchange_n(&sImg4LegacyFallbackThreads[i], &expected, nullptr,
+			                            false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+		}
+		return;
+	}
+
+	for (size_t i = 1; i < kImg4ThreadSlots; ++i) {
+		if (__atomic_load_n(&sImg4LegacyFallbackThreads[i], __ATOMIC_ACQUIRE) == self)
+			return;
+	}
+	for (size_t i = 1; i < kImg4ThreadSlots; ++i) {
+		thread_t expected = nullptr;
+		if (__atomic_compare_exchange_n(&sImg4LegacyFallbackThreads[i], &expected, self,
+		                                false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+			return;
+		}
+	}
+
+	size_t victim = 1U + (__atomic_fetch_add(&sImg4LegacyFallbackEvict, 1U, __ATOMIC_RELAXED) %
+	                      (kImg4ThreadSlots - 1U));
+	__atomic_store_n(&sImg4LegacyFallbackThreads[victim], self, __ATOMIC_RELEASE);
 }
 
 } // namespace t2fixup

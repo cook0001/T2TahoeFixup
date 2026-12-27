@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""verify_kdk_symbols.py: verify all T2TahoeFixup hooked symbols and IOImageLoader ABI against a macOS KDK.
+"""verify_kdk_symbols.py: verify all T2TahoeFixup hooked symbols, VFS DWARF ABI, and IOImageLoader ABI against a macOS KDK.
 
 Automatically extracts every KernelPatcher::RouteRequest(), patcher.solveSymbol(), and
 routeWlanSymbol() symbol from src/*.cpp, verifies each symbol exists in the x86_64 slice
-of its matching KDK kernel/kext Mach-O binary, and verifies IOImageLoaderHashstore's
-requestImageLoad (+0x860) and requestImageVerify (+0x868) vtable slots directly in the
-KDK's IOImageLoader.kext. Optionally runs wifi/scripts/verify_hashstore_abi.py when built
-Wi-Fi kexts are present.
+of its matching KDK kernel/kext Mach-O binary, verifies XNU struct nameidata /
+componentname / vnode_attr DWARF layouts against T2NameiData and PaddedVnodeAttr, and
+verifies IOImageLoaderHashstore's requestImageLoad (+0x860) and requestImageVerify (+0x868)
+vtable slots directly in the KDK's IOImageLoader.kext. Optionally runs
+wifi/scripts/verify_hashstore_abi.py when built Wi-Fi kexts are present.
 """
 
 from __future__ import annotations
@@ -33,6 +34,29 @@ EXPECTED_IOL_VTABLE = {
     0x860: "__ZN22IOImageLoaderDatastore16requestImageLoadEP12OSDictionaryj",
     0x868: "__ZN22IOImageLoaderDatastore18requestImageVerifyEP12OSDictionaryj",
 }
+
+EXPECTED_NAMEIDATA_OFFSETS = {
+    "ni_dirp": 0x00,
+    "ni_segflg": 0x08,
+    "ni_op": 0x0C,
+    "ni_usedvp": 0x20,
+    "ni_vp": 0x28,
+    "ni_dvp": 0x30,
+    "ni_cnd": 0x150,
+    "ni_flag": 0x190,
+}
+
+EXPECTED_NAMEIDATA_ATFD_OFFSET = 0x198
+
+EXPECTED_COMPONENTNAME_OFFSETS = {
+    "cn_nameiop": 0x00,
+    "cn_flags": 0x04,
+    "cn_context": 0x08,
+}
+
+MAX_VNODE_ATTR_SIZE = 512
+
+KERNEL_DWARF_REL = "System/Library/Kernels/kernel.dSYM/Contents/Resources/DWARF/kernel"
 
 
 def _strip_comments(text: str) -> str:
@@ -145,6 +169,161 @@ def check_ioimageloader_vtable(iol_bin: pathlib.Path) -> list[str]:
     return errors
 
 
+_DWARF_TAG_RE = re.compile(r"^0x[0-9a-fA-F]+:\s+(DW_TAG_\w+|NULL)\b")
+_DWARF_NAME_RE = re.compile(r'DW_AT_name\s+\("([^"]+)"\)')
+_DWARF_SIZE_RE = re.compile(r"DW_AT_byte_size\s+\((0x[0-9a-fA-F]+|\d+)\)")
+_DWARF_LOC_RE = re.compile(r"DW_AT_data_member_location\s+\((0x[0-9a-fA-F]+|\d+)\)")
+
+
+def parse_dwarf_struct(dwarf_text: str, struct_name: str) -> tuple[int, dict[str, int]] | None:
+    """Return (byte_size, {member_name: offset}) for the first complete struct definition."""
+    in_struct = False
+    in_member = False
+    matched_name = False
+    byte_size: int | None = None
+    members: dict[str, int] = {}
+    cur_member: str | None = None
+    cur_offset: int | None = None
+
+    def flush_member() -> None:
+        nonlocal cur_member, cur_offset
+        if cur_member is not None and cur_offset is not None:
+            members[cur_member] = cur_offset
+        cur_member = None
+        cur_offset = None
+
+    for line in dwarf_text.splitlines():
+        m_tag = _DWARF_TAG_RE.match(line)
+        if m_tag:
+            tag = m_tag.group(1)
+            if in_struct:
+                flush_member()
+                if tag == "DW_TAG_member":
+                    in_member = True
+                    continue
+                if matched_name and byte_size is not None:
+                    return byte_size, members
+                in_struct = False
+                in_member = False
+                matched_name = False
+                byte_size = None
+                members = {}
+            if tag == "DW_TAG_structure_type":
+                in_struct = True
+                in_member = False
+                matched_name = False
+                byte_size = None
+                members = {}
+            continue
+
+        if not in_struct:
+            continue
+
+        if not in_member:
+            m_name = _DWARF_NAME_RE.search(line)
+            if m_name:
+                if m_name.group(1) == struct_name:
+                    matched_name = True
+                else:
+                    in_struct = False
+                continue
+            m_size = _DWARF_SIZE_RE.search(line)
+            if m_size:
+                byte_size = int(m_size.group(1), 0)
+                continue
+        elif matched_name and byte_size is not None:
+            m_name = _DWARF_NAME_RE.search(line)
+            if m_name:
+                cur_member = m_name.group(1)
+                continue
+            m_loc = _DWARF_LOC_RE.search(line)
+            if m_loc:
+                cur_offset = int(m_loc.group(1), 0)
+                continue
+
+    if in_struct:
+        flush_member()
+        if matched_name and byte_size is not None:
+            return byte_size, members
+    return None
+
+
+def verify_vfs_dwarf_layouts(
+    nameidata: tuple[int, dict[str, int]] | None,
+    componentname: tuple[int, dict[str, int]] | None,
+    vnode_attr: tuple[int, dict[str, int]] | None,
+) -> list[str]:
+    errors: list[str] = []
+
+    if nameidata is None:
+        errors.append("Missing DWARF definition for struct nameidata")
+    else:
+        nd_size, nd_members = nameidata
+        for field, expected in EXPECTED_NAMEIDATA_OFFSETS.items():
+            actual = nd_members.get(field)
+            if actual != expected:
+                actual_str = hex(actual) if actual is not None else "missing"
+                errors.append(f"struct nameidata::{field} shifted: got {actual_str}, expected {hex(expected)}")
+        if "ni_atfd" in nd_members:
+            if nd_members["ni_atfd"] != EXPECTED_NAMEIDATA_ATFD_OFFSET:
+                errors.append(
+                    f"struct nameidata::ni_atfd shifted: got {hex(nd_members['ni_atfd'])}, "
+                    f"expected {hex(EXPECTED_NAMEIDATA_ATFD_OFFSET)}"
+                )
+        elif nd_size > EXPECTED_NAMEIDATA_ATFD_OFFSET:
+            errors.append(
+                f"struct nameidata grew to {nd_size} bytes without expected ni_atfd at "
+                f"{hex(EXPECTED_NAMEIDATA_ATFD_OFFSET)}"
+            )
+        elif nd_size < EXPECTED_NAMEIDATA_ATFD_OFFSET:
+            errors.append(f"struct nameidata unexpectedly small: {nd_size} bytes")
+
+    if componentname is None:
+        errors.append("Missing DWARF definition for struct componentname")
+    else:
+        _, cn_members = componentname
+        for field, expected in EXPECTED_COMPONENTNAME_OFFSETS.items():
+            actual = cn_members.get(field)
+            if actual != expected:
+                actual_str = hex(actual) if actual is not None else "missing"
+                errors.append(f"struct componentname::{field} shifted: got {actual_str}, expected {hex(expected)}")
+
+    if vnode_attr is None:
+        errors.append("Missing DWARF definition for struct vnode_attr")
+    else:
+        va_size, _ = vnode_attr
+        if va_size > MAX_VNODE_ATTR_SIZE:
+            errors.append(f"struct vnode_attr grew to {va_size} bytes (exceeds PaddedVnodeAttr {MAX_VNODE_ATTR_SIZE})")
+
+    return errors
+
+
+def check_kernel_vfs_abi(kdk: pathlib.Path) -> list[str]:
+    dwarf_bin = kdk / KERNEL_DWARF_REL
+    if not dwarf_bin.is_file():
+        return [f"Missing kernel DWARF binary: {dwarf_bin}"]
+
+    def dump(struct_name: str) -> tuple[int, dict[str, int]] | None:
+        out = subprocess.check_output(
+            ["/usr/bin/dwarfdump", "--arch=x86_64", f"--name={struct_name}", "--show-children", str(dwarf_bin)],
+            text=True,
+        )
+        return parse_dwarf_struct(out, struct_name)
+
+    nd = dump("nameidata")
+    cn = dump("componentname")
+    va = dump("vnode_attr")
+    errors = verify_vfs_dwarf_layouts(nd, cn, va)
+    if not errors and nd is not None and va is not None:
+        atfd_note = (
+            f"ni_atfd={hex(nd[1]['ni_atfd'])}"
+            if "ni_atfd" in nd[1]
+            else "no ni_atfd (pre-26.4)"
+        )
+        print(f"  [OK] kernel VFS DWARF ABI: nameidata={nd[0]}B ({atfd_note}), vnode_attr={va[0]}B")
+    return errors
+
+
 def discover_latest_kdk() -> pathlib.Path | None:
     kdk_root = pathlib.Path("/Library/Developer/KDKs")
     if not kdk_root.is_dir():
@@ -181,6 +360,8 @@ def verify_against_kdk(src_dir: pathlib.Path, kdk: pathlib.Path) -> list[str]:
         errors.extend(check_ioimageloader_vtable(iol_bin))
     else:
         errors.append(f"Missing IOImageLoader KDK binary: {iol_bin}")
+
+    errors.extend(check_kernel_vfs_abi(kdk))
 
     return errors
 
