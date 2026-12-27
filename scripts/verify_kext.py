@@ -136,6 +136,7 @@ ALLOWED_UNDEF_EXACT = {
     "_vnode_getattr",
     "_vnode_mount",
     "_vnode_open",
+    "_vnode_put",
     "_vnode_setattr",
     "_vnode_vtype",
 }
