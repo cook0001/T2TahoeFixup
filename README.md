@@ -2,6 +2,8 @@
 
 Open-source Lilu kernel extension supporting Intel T2 Macs dropped from macOS Tahoe (Darwin 25).
 
+Model matrix, builds, and troubleshooting: [t2oclp.patchcraft.dev/t2-tahoe-guide.html](https://t2oclp.patchcraft.dev/t2-tahoe-guide.html)
+
 > [!WARNING]
 > **Do not install the Safari 27.2 update on macOS Tahoe if your EFI still uses `T2TahoeFixup 1.1.8` (bundled in `BridgePatcher 4.0.0 beta 1` / `4.0.0.2001000` and `4.0.0 beta 2` / `4.0.0.2002000`).**
 > Safari 27.2 (`Safari27.2TahoeAuto.pkg`) stages a down-level Safari Cryptex (`volume_type 4`) whose `BORD` check fails on the next reboot (`BORD: 13` / `ignite() returned 80`) under `1.1.8` and `1.1.7`. Pause automatic updates until you update `T2TahoeFixup.kext` to [`v1.1.9`](https://github.com/cook0001/T2TahoeFixup/releases/tag/v1.1.9) or newer. Systems already hitting `ignite() returned 80` can be recovered without wiping by following [Swapping and Updating Kexts](docs/KEXT_SWAP.md#5-recovering-an-unbootable-mac).
